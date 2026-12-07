@@ -1,0 +1,3 @@
+# Antigravity IDE / Cloud Code language server endpoints.
+DOMAIN,daily-cloudcode-pa.googleapis.com
+DOMAIN-SUFFIX,cloudcode-pa.googleapis.com

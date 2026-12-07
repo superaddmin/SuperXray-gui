@@ -103,6 +103,8 @@ docker-compose.override.yml
 
 # Ignore local certificates, private keys, and binary key containers
 cert/
+certs/
+db/
 *.pem
 *.key
 *.pk8

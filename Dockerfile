@@ -4,6 +4,7 @@
 FROM golang:1.27.4-alpine AS builder
 WORKDIR /app
 ARG TARGETARCH
+ARG BUILD_HASH=""
 ARG GOPROXY=https://proxy.golang.org,direct
 ARG ALPINE_MIRROR=dl-cdn.alpinelinux.org
 
@@ -24,7 +25,7 @@ RUN --mount=type=cache,target=/go/pkg/mod,sharing=locked go mod download
 COPY . .
 RUN --mount=type=cache,target=/go/pkg/mod,sharing=locked \
     --mount=type=cache,id=superxray-go-build-${TARGETARCH},target=/root/.cache/go-build,sharing=locked \
-    go build -mod=readonly -ldflags "-w -s" -o build/x-ui main.go
+    go build -trimpath -mod=readonly -ldflags "-w -s" -o build/x-ui main.go
 RUN chmod +x DockerInit.sh && ./DockerInit.sh "$TARGETARCH"
 
 # ========================================================
@@ -42,6 +43,7 @@ RUN sed -i "s#dl-cdn.alpinelinux.org#${ALPINE_MIRROR}#g" /etc/apk/repositories \
     fail2ban \
     bash \
     curl \
+    iptables \
     openssl
 
 COPY --from=builder /app/build/ /app/
@@ -61,6 +63,7 @@ RUN chmod +x \
   /app/x-ui \
   /usr/bin/x-ui
 
+ENV XUI_MAIN_FOLDER="/app"
 ENV XUI_ENABLE_FAIL2BAN="true"
 EXPOSE 2053
 VOLUME [ "/etc/x-ui" ]

@@ -8,7 +8,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/superaddmin/SuperXray-gui/v2/logger"
-	"github.com/superaddmin/SuperXray-gui/v2/util/common"
 	"github.com/superaddmin/SuperXray-gui/v2/util/trustedproxy"
 	"github.com/superaddmin/SuperXray-gui/v2/web/session"
 	"github.com/superaddmin/SuperXray-gui/v2/web/websocket"
@@ -109,7 +108,7 @@ func (w *WebSocketController) HandleWebSocket(c *gin.Context) {
 // readPump pumps messages from the WebSocket connection to the hub
 func (w *WebSocketController) readPump(client *websocket.Client, conn *ws.Conn) {
 	defer func() {
-		if r := common.Recover("WebSocket readPump panic"); r != nil {
+		if r := recover(); r != nil {
 			logger.Error("WebSocket readPump panic recovered:", r)
 		}
 		w.hub.Unregister(client)
@@ -150,7 +149,7 @@ func (w *WebSocketController) readPump(client *websocket.Client, conn *ws.Conn) 
 func (w *WebSocketController) writePump(client *websocket.Client, conn *ws.Conn) {
 	ticker := time.NewTicker(pingPeriod)
 	defer func() {
-		if r := common.Recover("WebSocket writePump panic"); r != nil {
+		if r := recover(); r != nil {
 			logger.Error("WebSocket writePump panic recovered:", r)
 		}
 		ticker.Stop()

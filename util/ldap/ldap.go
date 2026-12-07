@@ -4,6 +4,8 @@ import (
 	"crypto/tls"
 	"fmt"
 	"net"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-ldap/ldap/v3"
@@ -26,7 +28,7 @@ type Config struct {
 const directoryTimeout = 30 * time.Second
 
 func dialDirectory(cfg Config, timeout time.Duration) (*ldap.Conn, error) {
-	addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
+	addr := net.JoinHostPort(strings.Trim(cfg.Host, "[]"), strconv.Itoa(cfg.Port))
 
 	scheme := "ldap"
 	if cfg.UseTLS {

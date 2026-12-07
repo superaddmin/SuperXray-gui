@@ -122,6 +122,14 @@ func (r *fakeUserRepository) First() (*model.User, error) {
 	return copyUser(r.users[ids[0]]), nil
 }
 
+func (r *fakeUserRepository) FindByID(id int) (*model.User, error) {
+	user, ok := r.users[id]
+	if !ok {
+		return nil, gorm.ErrRecordNotFound
+	}
+	return copyUser(user), nil
+}
+
 func (r *fakeUserRepository) FindByUsername(username string) (*model.User, error) {
 	for _, user := range r.users {
 		if user.Username == username {

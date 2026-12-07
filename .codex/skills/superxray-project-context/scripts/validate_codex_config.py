@@ -46,6 +46,7 @@ REQUIRED_SKILLS = [
     ".codex/skills/superxray-project-context",
     ".codex/skills/superxray-ui-first-migration",
     ".codex/skills/superxray-release-cicd",
+    ".codex/skills/superxray-server-deployment",
 ]
 REQUIRED_CONTEXT_INDEXES = [
     ".codex/context/dependency-map.md",

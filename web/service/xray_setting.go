@@ -33,7 +33,11 @@ func (s *XraySettingService) SaveXraySetting(newXraySettings string) error {
 	if err := s.CheckXrayConfig(newXraySettings); err != nil {
 		return err
 	}
-	return s.SettingService.saveSetting("xrayTemplateConfig", newXraySettings)
+	if err := s.SettingService.saveSetting("xrayTemplateConfig", newXraySettings); err != nil {
+		return err
+	}
+	xrayTemplateDirty.Store(true)
+	return nil
 }
 
 func (s *XraySettingService) CheckXrayConfig(XrayTemplateConfig string) error {

@@ -2,6 +2,7 @@ package sub
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/superaddmin/SuperXray-gui/v2/database/model"
 )
@@ -20,6 +21,7 @@ type SubscriptionDiagnostic struct {
 	UDPUnsupportedNodes int                          `json:"udpUnsupportedNodes"`
 	Warnings            []string                     `json:"warnings"`
 	SkipReasons         []SubscriptionDiagnosticSkip `json:"skipReasons"`
+	AIPolicy            *ClashAIPolicyDiagnostic     `json:"aiPolicy,omitempty"`
 }
 
 // SubscriptionDiagnosticSkip 表示单个入站在订阅诊断中被跳过的协议和原因。
@@ -137,6 +139,57 @@ func diagnoseSubscriptionInbounds(inbounds []*model.Inbound, subId string, forma
 	}
 	if diagnostic.UDPUnsupportedNodes > 0 {
 		diagnostic.Warnings = append(diagnostic.Warnings, fmt.Sprintf("%d output node(s) cannot carry UDP; WebRTC/STUN may leak or fail when one of them is selected", diagnostic.UDPUnsupportedNodes))
+	}
+	return diagnostic
+}
+
+func diagnoseClashSubscription(
+	inbounds []*model.Inbound,
+	subId string,
+	format subscriptionFormat,
+	clashService *SubClashService,
+	pendingRestart bool,
+) SubscriptionDiagnostic {
+	diagnostic := diagnoseSubscriptionInbounds(inbounds, subId, format)
+	if clashService == nil || format != subscriptionFormatClash {
+		return diagnostic
+	}
+
+	entries, _ := clashService.buildClashEntries(inbounds, subId, "diagnostic.local")
+	_, policyDiag := clashService.buildClashConfigWithDiagnostics(entries)
+	policyDiag.XrayTemplatePendingRestart = pendingRestart
+	diagnostic.AIPolicy = &policyDiag
+
+	if len(policyDiag.PlaceholderPlatformTags) > 0 {
+		diagnostic.Warnings = append(
+			diagnostic.Warnings,
+			fmt.Sprintf(
+				"gateway egress outbound(s) still use freedom placeholders (%s); replace them with real residential or upstream outbounds",
+				strings.Join(policyDiag.PlaceholderPlatformTags, ", "),
+			),
+		)
+	}
+	if policyDiag.ResidentialFallbackUsed {
+		diagnostic.Warnings = append(
+			diagnostic.Warnings,
+			"residential-only mode found no verified residential or clean-tagged nodes and fell back to all proxy nodes",
+		)
+	}
+	if len(policyDiag.RuleConflicts) > 0 {
+		diagnostic.Warnings = append(
+			diagnostic.Warnings,
+			fmt.Sprintf(
+				"custom routing rules contain %d line(s) overlapping protected AI domains (%s); AI anti-leak rules take precedence",
+				len(policyDiag.RuleConflicts),
+				strings.Join(policyDiag.RuleConflicts, "; "),
+			),
+		)
+	}
+	if pendingRestart {
+		diagnostic.Warnings = append(
+			diagnostic.Warnings,
+			"xrayTemplateConfig was saved with pending Xray restart; restart Xray so runtime egress matches template bindings",
+		)
 	}
 	return diagnostic
 }

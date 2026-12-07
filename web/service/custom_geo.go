@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -18,7 +19,6 @@ import (
 	"github.com/superaddmin/SuperXray-gui/v2/database"
 	"github.com/superaddmin/SuperXray-gui/v2/database/model"
 	"github.com/superaddmin/SuperXray-gui/v2/logger"
-	"github.com/superaddmin/SuperXray-gui/v2/util/pathutil"
 )
 
 const (
@@ -116,6 +116,12 @@ func (s *CustomGeoService) validateAlias(alias string) error {
 	return nil
 }
 
+// ValidatePublicHTTPURL verifies that raw is a valid http/https URL without userinfo
+// and that its hostname does not resolve to private, loopback, link-local, or reserved IPs.
+func ValidatePublicHTTPURL(raw string) (string, error) {
+	return (&CustomGeoService{}).sanitizeURL(raw)
+}
+
 func (s *CustomGeoService) sanitizeURL(raw string) (string, error) {
 	if raw == "" {
 		return "", ErrCustomGeoURLRequired
@@ -127,7 +133,7 @@ func (s *CustomGeoService) sanitizeURL(raw string) (string, error) {
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return "", ErrCustomGeoURLScheme
 	}
-	if u.Host == "" {
+	if u.Host == "" || u.User != nil {
 		return "", ErrCustomGeoURLHost
 	}
 	if err := checkSSRF(context.Background(), u.Hostname()); err != nil {
@@ -164,45 +170,90 @@ func CustomGeoLocalFileNeedsRepair(path string) bool {
 	return localDatFileNeedsRepair(path)
 }
 
+var (
+	cgnatPrefix      = netip.MustParsePrefix("100.64.0.0/10")
+	ipv4ZeroPrefix   = netip.MustParsePrefix("0.0.0.0/8")
+	benchmarkPrefix  = netip.MustParsePrefix("198.18.0.0/15")
+	testNet1Prefix   = netip.MustParsePrefix("192.0.2.0/24")
+	testNet2Prefix   = netip.MustParsePrefix("198.51.100.0/24")
+	testNet3Prefix   = netip.MustParsePrefix("203.0.113.0/24")
+	ietfProtoPrefix  = netip.MustParsePrefix("192.0.0.0/24")
+	nat64WellKnown   = netip.MustParsePrefix("64:ff9b::/96")
+	nat64LocalPrefix = netip.MustParsePrefix("64:ff9b:1::/48")
+	docV6Prefix      = netip.MustParsePrefix("2001:db8::/32")
+	teredoV6Prefix   = netip.MustParsePrefix("2001::/32")
+	discardV6Prefix  = netip.MustParsePrefix("100::/64")
+)
+
 func isBlockedIP(ip net.IP) bool {
-	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
-		ip.IsLinkLocalMulticast() || ip.IsUnspecified()
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return true
+	}
+	addr = addr.Unmap()
+	if !addr.IsValid() || !addr.IsGlobalUnicast() || addr.IsLoopback() ||
+		addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() ||
+		addr.IsMulticast() || addr.IsUnspecified() {
+		return true
+	}
+	for _, prefix := range []netip.Prefix{
+		cgnatPrefix, ipv4ZeroPrefix, benchmarkPrefix,
+		testNet1Prefix, testNet2Prefix, testNet3Prefix, ietfProtoPrefix,
+		nat64WellKnown, nat64LocalPrefix, docV6Prefix, teredoV6Prefix, discardV6Prefix,
+	} {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func resolveSafeDialIPDefault(ctx context.Context, hostname string) (string, error) {
+	ips, err := net.DefaultResolver.LookupIPAddr(ctx, hostname)
+	if err != nil || len(ips) == 0 {
+		return "", fmt.Errorf("%w: cannot resolve host %s", ErrCustomGeoSSRFBlocked, hostname)
+	}
+	for _, ipAddr := range ips {
+		if isBlockedIP(ipAddr.IP) {
+			return "", fmt.Errorf("%w: %s resolves to blocked address %s", ErrCustomGeoSSRFBlocked, hostname, ipAddr.IP)
+		}
+	}
+	return ips[0].IP.String(), nil
 }
 
 // checkSSRFDefault validates that the given host does not resolve to a private/internal IP.
 // It is context-aware so that dial context cancellation/deadlines are respected during DNS resolution.
 func checkSSRFDefault(ctx context.Context, hostname string) error {
-	ips, err := net.DefaultResolver.LookupIPAddr(ctx, hostname)
-	if err != nil {
-		return fmt.Errorf("%w: cannot resolve host %s", ErrCustomGeoSSRFBlocked, hostname)
-	}
-	for _, ipAddr := range ips {
-		if isBlockedIP(ipAddr.IP) {
-			return fmt.Errorf("%w: %s resolves to blocked address %s", ErrCustomGeoSSRFBlocked, hostname, ipAddr.IP)
-		}
-	}
-	return nil
+	_, err := resolveSafeDialIP(ctx, hostname)
+	return err
 }
 
-// checkSSRF is the active SSRF guard. Override in tests to allow localhost test servers.
-var checkSSRF = checkSSRFDefault
+// checkSSRF and resolveSafeDialIP are the active SSRF guards. Override in tests to allow localhost test servers.
+var (
+	checkSSRF         = checkSSRFDefault
+	resolveSafeDialIP = resolveSafeDialIPDefault
+)
 
-func ssrfSafeTransport() http.RoundTripper {
+func ssrfSafeTransport() *http.Transport {
 	base, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
 		base = &http.Transport{}
 	}
 	cloned := base.Clone()
 	cloned.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		host, _, err := net.SplitHostPort(addr)
+		host, port, err := net.SplitHostPort(addr)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrCustomGeoSSRFBlocked, err)
 		}
 		if err := checkSSRF(ctx, host); err != nil {
 			return nil, err
 		}
+		dialHost, err := resolveSafeDialIP(ctx, host)
+		if err != nil {
+			return nil, err
+		}
 		var dialer net.Dialer
-		return dialer.DialContext(ctx, network, addr)
+		return dialer.DialContext(ctx, network, net.JoinHostPort(dialHost, port))
 	}
 	return cloned
 }
@@ -212,7 +263,9 @@ func probeCustomGeoURLWithGET(rawURL string) error {
 	if err != nil {
 		return err
 	}
-	client := &http.Client{Timeout: customGeoProbeTimeout, Transport: ssrfSafeTransport()}
+	transport := ssrfSafeTransport()
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Timeout: customGeoProbeTimeout, Transport: transport}
 	req, err := http.NewRequest(http.MethodGet, sanitizedURL, nil)
 	if err != nil {
 		return err
@@ -237,7 +290,9 @@ func probeCustomGeoURL(rawURL string) error {
 	if err != nil {
 		return err
 	}
-	client := &http.Client{Timeout: customGeoProbeTimeout, Transport: ssrfSafeTransport()}
+	transport := ssrfSafeTransport()
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Timeout: customGeoProbeTimeout, Transport: transport}
 	req, err := http.NewRequest(http.MethodHead, sanitizedURL, nil)
 	if err != nil {
 		return err
@@ -367,7 +422,9 @@ func (s *CustomGeoService) downloadToPathOnce(resourceURL, destPath string, last
 		}
 	}
 
-	client := &http.Client{Timeout: 10 * time.Minute, Transport: ssrfSafeTransport()}
+	transport := ssrfSafeTransport()
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Timeout: 10 * time.Minute, Transport: transport}
 	// lgtm[go/request-forgery]
 	resp, err := client.Do(req)
 	if err != nil {
@@ -399,21 +456,21 @@ func (s *CustomGeoService) downloadToPathOnce(resourceURL, destPath string, last
 	if resp.StatusCode != http.StatusOK {
 		return false, "", fmt.Errorf("%w: unexpected status %d", ErrCustomGeoDownload, resp.StatusCode)
 	}
+	if err := validateContentLength(resp, maxDownloadFileBytes); err != nil {
+		return false, "", fmt.Errorf("%w: %v", ErrCustomGeoDownload, err)
+	}
 
 	binDir := filepath.Dir(safeDestPath)
 	if err = os.MkdirAll(binDir, 0o750); err != nil {
 		return false, "", fmt.Errorf("%w: %v", ErrCustomGeoDownload, err)
 	}
 
-	safeTmpPath, err := sanitizeDestPath(safeDestPath + ".tmp")
+	out, err := os.CreateTemp(binDir, filepath.Base(safeDestPath)+".tmp-*")
 	if err != nil {
 		return false, "", fmt.Errorf("%w: %v", ErrCustomGeoDownload, err)
 	}
-	out, err := pathutil.OpenFileUnder(filepath.Dir(safeTmpPath), safeTmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return false, "", fmt.Errorf("%w: %v", ErrCustomGeoDownload, err)
-	}
-	n, err := io.Copy(out, resp.Body)
+	safeTmpPath := out.Name()
+	n, err := io.Copy(out, io.LimitReader(resp.Body, maxDownloadFileBytes+1))
 	closeErr := out.Close()
 	if err != nil {
 		_ = os.Remove(safeTmpPath)
@@ -422,6 +479,10 @@ func (s *CustomGeoService) downloadToPathOnce(resourceURL, destPath string, last
 	if closeErr != nil {
 		_ = os.Remove(safeTmpPath)
 		return false, "", fmt.Errorf("%w: %v", ErrCustomGeoDownload, closeErr)
+	}
+	if n > maxDownloadFileBytes {
+		_ = os.Remove(safeTmpPath)
+		return false, "", fmt.Errorf("%w: file exceeds %d bytes", ErrCustomGeoDownload, maxDownloadFileBytes)
 	}
 	if n < minDatBytes {
 		_ = os.Remove(safeTmpPath)
@@ -547,11 +608,6 @@ func (s *CustomGeoService) Update(id int, r *model.CustomGeoResource) error {
 	if err := s.syncAndSanitizeLocalPath(r); err != nil {
 		return err
 	}
-	if oldPath != r.LocalPath && oldPath != "" {
-		if err := removeSafePathIfExists(oldPath); err != nil && !errors.Is(err, ErrCustomGeoPathTraversal) {
-			logger.Warningf("custom geo remove old path %s: %v", oldPath, err)
-		}
-	}
 	_, lm, err := s.downloadToPath(r.Url, r.LocalPath, cur.LastModified)
 	if err != nil {
 		return err
@@ -568,6 +624,11 @@ func (s *CustomGeoService) Update(id int, r *model.CustomGeoResource) error {
 	}).Error
 	if err != nil {
 		return err
+	}
+	if oldPath != r.LocalPath && oldPath != "" {
+		if err := removeSafePathIfExists(oldPath); err != nil && !errors.Is(err, ErrCustomGeoPathTraversal) {
+			logger.Warningf("custom geo remove old path %s: %v", oldPath, err)
+		}
 	}
 	logger.Infof("custom geo updated id=%d", id)
 	if err = s.serverService.RestartXrayService(); err != nil {

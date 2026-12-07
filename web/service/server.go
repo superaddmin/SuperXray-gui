@@ -248,30 +248,39 @@ func (s *ServerService) GetStatus(lastStatus *Status) *Status {
 
 	status.LogicalPro = runtime.NumCPU()
 
-	if status.CpuSpeedMhz = s.cachedCpuSpeedMhz; s.cachedCpuSpeedMhz == 0 && time.Since(s.lastCpuInfoAttempt) > 5*time.Minute {
+	s.mu.Lock()
+	cachedMhz := s.cachedCpuSpeedMhz
+	shouldQueryCpuInfo := cachedMhz == 0 && time.Since(s.lastCpuInfoAttempt) > 5*time.Minute
+	if shouldQueryCpuInfo {
 		s.lastCpuInfoAttempt = time.Now()
-		done := make(chan struct{})
+	}
+	s.mu.Unlock()
+
+	if shouldQueryCpuInfo {
+		mhzCh := make(chan float64, 1)
 		go func() {
-			defer close(done)
 			cpuInfos, err := cpu.Info()
 			if err != nil {
 				logger.Warning("get cpu info failed:", err)
 				return
 			}
 			if len(cpuInfos) > 0 {
+				s.mu.Lock()
 				s.cachedCpuSpeedMhz = cpuInfos[0].Mhz
-				status.CpuSpeedMhz = s.cachedCpuSpeedMhz
+				s.mu.Unlock()
+				mhzCh <- cpuInfos[0].Mhz
 			} else {
 				logger.Warning("could not find cpu info")
 			}
 		}()
 		select {
-		case <-done:
+		case mhz := <-mhzCh:
+			status.CpuSpeedMhz = mhz
 		case <-time.After(1500 * time.Millisecond):
 			logger.Warning("cpu info query timed out; will retry later")
 		}
-	} else if s.cachedCpuSpeedMhz != 0 {
-		status.CpuSpeedMhz = s.cachedCpuSpeedMhz
+	} else if cachedMhz != 0 {
+		status.CpuSpeedMhz = cachedMhz
 	}
 
 	// Uptime
@@ -327,11 +336,18 @@ func (s *ServerService) GetStatus(lastStatus *Status) *Status {
 
 		if lastStatus != nil {
 			duration := now.Sub(lastStatus.T)
-			seconds := float64(duration) / float64(time.Second)
-			up := uint64(float64(status.NetTraffic.Sent-lastStatus.NetTraffic.Sent) / seconds)
-			down := uint64(float64(status.NetTraffic.Recv-lastStatus.NetTraffic.Recv) / seconds)
-			status.NetIO.Up = up
-			status.NetIO.Down = down
+			seconds := duration.Seconds()
+			if seconds > 0 {
+				var up, down uint64
+				if status.NetTraffic.Sent >= lastStatus.NetTraffic.Sent {
+					up = uint64(float64(status.NetTraffic.Sent-lastStatus.NetTraffic.Sent) / seconds)
+				}
+				if status.NetTraffic.Recv >= lastStatus.NetTraffic.Recv {
+					down = uint64(float64(status.NetTraffic.Recv-lastStatus.NetTraffic.Recv) / seconds)
+				}
+				status.NetIO.Up = up
+				status.NetIO.Down = down
+			}
 		}
 	} else {
 		logger.Warning("can not find io counters")

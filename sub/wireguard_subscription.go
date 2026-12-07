@@ -147,7 +147,7 @@ func (s *SubService) genWireguardConfig(inbound *model.Inbound, peer wireguardPe
 	}
 	lines = append(lines, "", "# "+s.genRemark(inbound, node.WireguardPeer.Email, ""),
 		"[Peer]", "PublicKey = "+node.WireguardSettings.PublicKey,
-		"AllowedIPs = 0.0.0.0/0, ::/0", fmt.Sprintf("Endpoint = %s:%d", node.Address, node.Port))
+		"AllowedIPs = 0.0.0.0/0, ::/0", "Endpoint = "+formatHostPort(node.Address, node.Port))
 	if node.WireguardPeer.PreSharedKey != "" {
 		lines = append(lines, "PresharedKey = "+node.WireguardPeer.PreSharedKey)
 	}
@@ -170,16 +170,13 @@ func (s *SubJsonService) genWireguard(inbound *model.Inbound, peer wireguardPeer
 		return nil
 	}
 
-	address := inbound.Listen
-	if address == "" || address == "0.0.0.0" || address == "::" || address == "::0" {
-		address = host
-	}
+	address := resolveTargetAddress(inbound.Listen, host)
 	outboundSettings := map[string]any{
 		"secretKey": peer.PrivateKey,
 		"address":   []string{firstUsableAllowedIP(peer.AllowedIPs)},
 		"peers": []map[string]any{{
 			"publicKey": settings.PublicKey,
-			"endpoint":  fmt.Sprintf("%s:%d", address, inbound.Port),
+			"endpoint":  formatHostPort(address, inbound.Port),
 		}},
 	}
 	if settings.MTU > 0 {

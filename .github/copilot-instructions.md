@@ -17,7 +17,7 @@ For release work, also read `.github/agentic-workflows/release.md`. For implemen
 ## Current facts
 
 - Go module: `github.com/superaddmin/SuperXray-gui/v2`.
-- Go version: `1.26.4`, defined by `go.mod`.
+- Go version: `1.27.4`, defined by `go.mod`.
 - Backend: Gin, GORM, SQLite, Xray-core integration, subscription service, and background jobs.
 - Frontend source: `frontend/src` using Vue 3.5, Vite 8, TypeScript 6, Pinia 3, Vue Router 4, Ant Design Vue 4, and Axios.
 - Frontend build output: `web/ui`, embedded and served by `web/ui.go` at `/panel/` with `/panel/ui/` compatibility.

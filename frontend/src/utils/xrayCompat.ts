@@ -626,12 +626,12 @@ export function getReverseRows(config: JsonValue | null | undefined): ReverseRow
   const routingRules = getRoutingRules(config);
   const rows: ReverseRow[] = [];
 
-  asObjectArray(reverse.bridges).forEach((item, index) => {
+  asObjectArray(reverse.bridges).forEach((item) => {
     const tag = stringValue(item.tag);
     const relatedRules = routingRules.filter((rule) => joinStringArray(rule.inboundTag) === tag);
     rows.push({
       ...item,
-      key: rows.length + index,
+      key: rows.length,
       type: 'bridge',
       tag,
       domain: stringValue(item.domain),
@@ -641,12 +641,12 @@ export function getReverseRows(config: JsonValue | null | undefined): ReverseRow
     });
   });
 
-  asObjectArray(reverse.portals).forEach((item, index) => {
+  asObjectArray(reverse.portals).forEach((item) => {
     const tag = stringValue(item.tag);
     const relatedRules = routingRules.filter((rule) => stringValue(rule.outboundTag) === tag);
     rows.push({
       ...item,
-      key: rows.length + index,
+      key: rows.length,
       type: 'portal',
       tag,
       domain: stringValue(item.domain),
@@ -1214,6 +1214,8 @@ function setStringField(target: JsonObject, key: string, value: string) {
   const trimmed = value.trim();
   if (trimmed) {
     target[key] = trimmed;
+  } else {
+    delete target[key];
   }
 }
 
@@ -1221,12 +1223,15 @@ function setArrayField(target: JsonObject, key: string, value: string) {
   const items = splitList(value);
   if (items.length > 0) {
     target[key] = items;
+  } else {
+    delete target[key];
   }
 }
 
 function setScalarField(target: JsonObject, key: string, value: string) {
   const trimmed = value.trim();
   if (!trimmed) {
+    delete target[key];
     return;
   }
   const number = Number(trimmed);

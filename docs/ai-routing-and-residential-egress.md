@@ -563,3 +563,35 @@ AI 平台通常不止一个首页域名，还会拆分为：
 3. 服务器确认节点本身可用和真实出口。
 
 如果三者不一致，优先相信运行态计数和进程参数，而不是 UI 设置页的静态显示。更多实战排障步骤见 [服务器部署 + OpenWrt 路由 + AI 出口治理统一总览](operations-ai-routing-overview.md#3-标准验证顺序)。
+
+---
+
+## 12. Clash / Mihomo 多 AI 平台防泄漏策略引擎（Subscription Engine V2）
+
+订阅模块已从单点 `CLAUDE` 规则升级为与服务端 `xrayTemplateConfig` 联动的防泄漏策略引擎，核心机制与操作边界如下：
+
+### 12.1 策略模式与防泄漏规则矩阵
+
+在面板 **Settings → Subscription → AI Anti-Leak Policy** 中可实时切换并热生效（无需重启面板进程）：
+
+| 模式（`subClashAiPolicyMode`） | 生成策略组 | 覆盖平台 | 说明 |
+|---|---|---|---|
+| `claude-only`（默认） | `CLAUDE` | Anthropic / Claude | 100% 兼容既有单组行为 |
+| `split` | `CLAUDE`、`OPENAI`、`GEMINI`、`ANTIGRAVITY` | 全 4 大 AI 平台 | 按平台隔离独立选线，避免跨平台混用出口 |
+| `unified` | `AI-STRICT` | 合并全 4 大 AI 平台 | 统一由单一严选组承载所有 AI 域名流量 |
+
+- **防回落底线**：所有 AI 策略组（及 `AI-DNS`）仅包含代理节点，**绝对不含 `DIRECT` 或 `PROXY`**；每条 AI 域规则均紧邻成对 `<matcher>,REJECT`，防止无 UDP 节点导致流量继续向下穿透至自定义直连/兜底规则。
+- **QUIC 阻断（`subClashAiBlockQuic`）**：启用 Clash 完整模板并开启该开关时，自动在对应 AI 域规则前插入 `AND,((NETWORK,UDP),(DST-PORT,443),(<matcher>)),REJECT`，避免浏览器 HTTP/3 旁路。
+- **自定义追加规则（`subClashAiExtraRules`）**：仅接受 `<platform>:<DOMAIN|DOMAIN-SUFFIX>,<domain>`（支持 `claude`、`openai`、`gemini`、`antigravity`），显式拒绝 `google.com`、`googleapis.com`、`cloudflare.com` 等共享根域及非域名类规则。
+
+### 12.2 DNS 解耦与节点分层
+
+- **DNS 解耦（`subClashDnsFollowAiGroup`，默认开启）**：完整模板下新增独立 `AI-DNS` 策略组，`1.1.1.1/32`、`1.0.0.1/32` 与 AI 域名的 `nameserver-policy` DoH 查询均固定绑定 `#AI-DNS`，彻底与通用 `PROXY` 组解耦；即使客户端将 `PROXY` 切为 `DIRECT`，AI 域名仍不会退化到直连 DNS。
+- **节点分层排序与严格准入（`subClashAiResidentialOnly`）**：按 `Xray 实证住宅绑定（residential） > 备注/Tag 提示（clean-tag） > 普通节点（standard） > 平台匹配 > UDP 能力` 进行确定性排序。开启 `subClashAiResidentialOnly` 且存在至少 1 个住宅/干净节点时仅保留干净节点；若 0 个命中则**安全降级（Fail-Safe）**为全部代理节点并记录诊断告警，绝不生成空组或插入 `DIRECT`。
+- **策略组类型（`subClashAiGroupType`）**：`select`（默认，防 IP 频繁跳变）；`fallback` 仅当候选节点 `>= 2` 时启用，单节点自动安全退化为 `select`。
+
+### 12.3 前后端联动诊断
+
+- 订阅诊断端点 `GET /clash/:subid/diagnose` 在保留既有统计的同时输出 `aiPolicy` 字段，实时报告当前模式、`dnsDecoupled`、各策略组排序后 `members`/`topNode`、已验证住宅出站 `xrayResidentialOutbounds`、仍使用 `freedom` 占位符的 `placeholderPlatformTags`、与人工自定义路由重叠的 `ruleConflicts`，以及模板保存后尚未重启的 `xrayTemplatePendingRestart` 告警。
+- Xray 设置页 **Structured → Residential IP Pool** 卡片同步显示当前模板中真实住宅 SOCKS 出站数、`ai-residential` balancer 的 `fallbackTag=blocked` 防泄露状态，以及未替换 `freedom` 占位符告警。
+

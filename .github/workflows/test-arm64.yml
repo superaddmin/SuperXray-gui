@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [ main, master ]
 
+permissions:
+  contents: read
+
 jobs:
   # ===========================================
   #  Job 1: Native tests on amd64
@@ -16,10 +19,10 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
           cache: true
@@ -39,10 +42,10 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
           cache: true
@@ -53,12 +56,9 @@ jobs:
           sudo apt-get install -y gcc-aarch64-linux-gnu file
 
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@v4
         with:
           platforms: arm64
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
 
       # Cross-compile with CGO for Ubuntu arm64; execution is verified below under QEMU.
       - name: Build ARM64 binary
@@ -77,10 +77,14 @@ jobs:
             -w /workspace \
             ubuntu:22.04 \
             bash -c "
+              set -euo pipefail
               apt-get update && \
               DEBIAN_FRONTEND=noninteractive apt-get install -y file ca-certificates tzdata && \
               echo '--- File type verification ---' && \
               file ./SuperXray-gui-arm64 && \
               echo '--- Version check ---' && \
-              ./SuperXray-gui-arm64 -v
+              expected=\$(tr -d '[:space:]' < config/version) && \
+              actual=\$(./SuperXray-gui-arm64 -v) && \
+              echo \"Reported version: \$actual (expected: \$expected)\" && \
+              [ \"\$actual\" = \"\$expected\" ]
             "

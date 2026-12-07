@@ -4,9 +4,25 @@ import (
 	"encoding/base64"
 	"fmt"
 	"strconv"
+	"sync"
 
 	"github.com/gin-gonic/gin"
+	"github.com/superaddmin/SuperXray-gui/v2/logger"
+	"github.com/superaddmin/SuperXray-gui/v2/web/service"
 )
+
+type subRuntimeSnapshot struct {
+	subTitle             string
+	subSupportUrl        string
+	subProfileUrl        string
+	subAnnounce          string
+	subEnableRouting     bool
+	subRoutingRules      string
+	updateInterval       string
+	subClashFullTemplate bool
+	aiPolicy             ClashAIPolicyOptions
+	xrayTemplateJSON     string
+}
 
 // SUBController handles HTTP requests for subscription links and JSON configurations.
 type SUBController struct {
@@ -27,6 +43,11 @@ type SUBController struct {
 	subService      *SubService
 	subJsonService  *SubJsonService
 	subClashService *SubClashService
+	settingService  *service.SettingService
+
+	cacheMu        sync.RWMutex
+	cachedRev      uint64
+	cachedSnapshot *subRuntimeSnapshot
 }
 
 // NewSUBController creates a new subscription controller with the given configuration.
@@ -77,6 +98,122 @@ func NewSUBController(
 	return a
 }
 
+// WithSettingService attaches a live SettingService so subscription handlers
+// pick up configuration and Xray template updates without restarting the panel.
+func (a *SUBController) WithSettingService(settingService *service.SettingService) *SUBController {
+	a.settingService = settingService
+	return a
+}
+
+func (a *SUBController) runtimeSnapshot() subRuntimeSnapshot {
+	fallback := subRuntimeSnapshot{
+		subTitle:             a.subTitle,
+		subSupportUrl:        a.subSupportUrl,
+		subProfileUrl:        a.subProfileUrl,
+		subAnnounce:          a.subAnnounce,
+		subEnableRouting:     a.subEnableRouting,
+		subRoutingRules:      a.subRoutingRules,
+		updateInterval:       a.updateInterval,
+		subClashFullTemplate: a.subClashService != nil && a.subClashService.fullTemplate,
+		aiPolicy:             defaultClashAIPolicyOptions(),
+	}
+	if a.subClashService != nil {
+		fallback.aiPolicy = a.subClashService.aiPolicy
+		fallback.xrayTemplateJSON = a.subClashService.xrayTemplateJSON
+	}
+	if a.settingService == nil {
+		return fallback
+	}
+
+	rev := service.SettingsRevision()
+	a.cacheMu.RLock()
+	if a.cachedSnapshot != nil && a.cachedRev == rev {
+		snap := *a.cachedSnapshot
+		a.cacheMu.RUnlock()
+		return snap
+	}
+	a.cacheMu.RUnlock()
+
+	a.cacheMu.Lock()
+	defer a.cacheMu.Unlock()
+	rev = service.SettingsRevision()
+	if a.cachedSnapshot != nil && a.cachedRev == rev {
+		return *a.cachedSnapshot
+	}
+
+	snap := fallback
+	if v, err := a.settingService.GetSubTitle(); err == nil {
+		snap.subTitle = v
+	}
+	if v, err := a.settingService.GetSubSupportUrl(); err == nil {
+		snap.subSupportUrl = v
+	}
+	if v, err := a.settingService.GetSubProfileUrl(); err == nil {
+		snap.subProfileUrl = v
+	}
+	if v, err := a.settingService.GetSubAnnounce(); err == nil {
+		snap.subAnnounce = v
+	}
+	if v, err := a.settingService.GetSubEnableRouting(); err == nil {
+		snap.subEnableRouting = v
+	}
+	if v, err := a.settingService.GetSubRoutingRules(); err == nil {
+		snap.subRoutingRules = v
+	}
+	if v, err := a.settingService.GetSubUpdates(); err == nil {
+		snap.updateInterval = v
+	}
+	if v, err := a.settingService.GetSubClashFullTemplateEnable(); err == nil {
+		snap.subClashFullTemplate = v
+	}
+
+	policy := defaultClashAIPolicyOptions()
+	if v, err := a.settingService.GetSubClashAiPolicyMode(); err == nil {
+		policy.Mode = v
+	}
+	if v, err := a.settingService.GetSubClashAiGroupType(); err == nil {
+		policy.GroupType = v
+	}
+	if v, err := a.settingService.GetSubClashAiResidentialOnly(); err == nil {
+		policy.ResidentialOnly = v
+	}
+	if v, err := a.settingService.GetSubClashAiBlockQuic(); err == nil {
+		policy.BlockQuic = v
+	}
+	if v, err := a.settingService.GetSubClashDnsFollowAiGroup(); err == nil {
+		policy.DnsFollowAiGroup = v
+	}
+	if v, err := a.settingService.GetSubClashAiExtraRules(); err == nil {
+		policy.ExtraRules = v
+	}
+	if v, err := a.settingService.GetSubClashRuleProviderBase(); err == nil && v != "" {
+		policy.RuleProviderBase = v
+	}
+	if v, err := a.settingService.GetXrayOutboundTestUrl(); err == nil && v != "" {
+		policy.FallbackTestURL = v
+	}
+	snap.aiPolicy = normalizeClashAIPolicyOptions(policy)
+
+	if tpl, err := a.settingService.GetXrayConfigTemplate(); err == nil {
+		snap.xrayTemplateJSON = tpl
+	}
+
+	a.cachedRev = rev
+	a.cachedSnapshot = &snap
+	return snap
+}
+
+func (a *SUBController) clashServiceForSnapshot(snap subRuntimeSnapshot) *SubClashService {
+	if a.settingService == nil {
+		return a.subClashService
+	}
+	return NewSubClashService(a.subService).
+		WithRoutingSettings(snap.subEnableRouting, snap.subRoutingRules).
+		WithFullTemplate(snap.subClashFullTemplate).
+		WithAIPolicy(snap.aiPolicy).
+		WithXrayTemplateJSON(snap.xrayTemplateJSON)
+}
+
 // initRouter registers HTTP routes for subscription links and JSON endpoints
 // on the provided router group.
 func (a *SUBController) initRouter(g *gin.RouterGroup) {
@@ -123,12 +260,13 @@ func (a *SUBController) subs(c *gin.Context) {
 		}
 
 		// Add headers
+		snap := a.runtimeSnapshot()
 		header := fmt.Sprintf("upload=%d; download=%d; total=%d; expire=%d", traffic.Up, traffic.Down, traffic.Total, traffic.ExpiryTime/1000)
-		profileUrl := a.subProfileUrl
+		profileUrl := snap.subProfileUrl
 		if profileUrl == "" {
 			profileUrl = fmt.Sprintf("%s://%s%s", scheme, hostWithPort, c.Request.RequestURI)
 		}
-		a.ApplyCommonHeaders(c, header, a.updateInterval, a.subTitle, a.subSupportUrl, profileUrl, a.subAnnounce, a.subEnableRouting, a.subRoutingRules)
+		a.ApplyCommonHeaders(c, header, snap.updateInterval, snap.subTitle, snap.subSupportUrl, profileUrl, snap.subAnnounce, snap.subEnableRouting, snap.subRoutingRules)
 
 		if a.subEncrypt {
 			c.String(200, base64.StdEncoding.EncodeToString([]byte(result)))
@@ -151,11 +289,12 @@ func (a *SUBController) renderJSONSubscription(c *gin.Context, subId string, sch
 	if err != nil || len(jsonSub) == 0 {
 		c.String(400, "Error!")
 	} else {
-		profileUrl := a.subProfileUrl
+		snap := a.runtimeSnapshot()
+		profileUrl := snap.subProfileUrl
 		if profileUrl == "" {
 			profileUrl = fmt.Sprintf("%s://%s%s", scheme, hostWithPort, c.Request.RequestURI)
 		}
-		a.ApplyCommonHeaders(c, header, a.updateInterval, a.subTitle, a.subSupportUrl, profileUrl, a.subAnnounce, a.subEnableRouting, a.subRoutingRules)
+		a.ApplyCommonHeaders(c, header, snap.updateInterval, snap.subTitle, snap.subSupportUrl, profileUrl, snap.subAnnounce, snap.subEnableRouting, snap.subRoutingRules)
 
 		c.String(200, jsonSub)
 	}
@@ -170,15 +309,17 @@ func (a *SUBController) subClashs(c *gin.Context) {
 
 // renderClashSubscription 生成 Clash/Mihomo YAML 订阅并写入通用订阅响应头。
 func (a *SUBController) renderClashSubscription(c *gin.Context, subId string, scheme string, host string, hostWithPort string) {
-	clashSub, header, err := a.subClashService.GetClash(subId, host)
+	snap := a.runtimeSnapshot()
+	clashSvc := a.clashServiceForSnapshot(snap)
+	clashSub, header, err := clashSvc.GetClash(subId, host)
 	if err != nil || len(clashSub) == 0 {
 		c.String(400, "Error!")
 	} else {
-		profileUrl := a.subProfileUrl
+		profileUrl := snap.subProfileUrl
 		if profileUrl == "" {
 			profileUrl = fmt.Sprintf("%s://%s%s", scheme, hostWithPort, c.Request.RequestURI)
 		}
-		a.ApplyCommonHeaders(c, header, a.updateInterval, a.subTitle, a.subSupportUrl, profileUrl, a.subAnnounce, a.subEnableRouting, a.subRoutingRules)
+		a.ApplyCommonHeaders(c, header, snap.updateInterval, snap.subTitle, snap.subSupportUrl, profileUrl, snap.subAnnounce, snap.subEnableRouting, snap.subRoutingRules)
 		c.Data(200, "application/yaml; charset=utf-8", []byte(clashSub))
 	}
 }
@@ -207,10 +348,19 @@ func (a *SUBController) diagnoseClashSubs(c *gin.Context) {
 func (a *SUBController) renderSubscriptionDiagnostic(c *gin.Context, subId string, target string, format subscriptionFormat) {
 	inbounds, err := a.subService.getInboundsBySubId(subId)
 	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
+		logger.Warning("diagnose subscription failed:", err)
+		c.JSON(500, gin.H{"error": "failed to diagnose subscription"})
 		return
 	}
-	diagnostic := diagnoseSubscriptionInbounds(inbounds, subId, format)
+	var diagnostic SubscriptionDiagnostic
+	if format == subscriptionFormatClash {
+		snap := a.runtimeSnapshot()
+		clashSvc := a.clashServiceForSnapshot(snap)
+		pendingRestart := a.settingService != nil && service.IsXrayTemplateRestartPending()
+		diagnostic = diagnoseClashSubscription(inbounds, subId, format, clashSvc, pendingRestart)
+	} else {
+		diagnostic = diagnoseSubscriptionInbounds(inbounds, subId, format)
+	}
 	diagnostic.Target = target
 	c.JSON(200, diagnostic)
 }

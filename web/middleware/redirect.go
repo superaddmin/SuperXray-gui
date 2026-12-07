@@ -11,21 +11,23 @@ import (
 // It provides backward compatibility by redirecting old '/xui' paths to new '/panel' paths,
 // including API endpoints. The middleware performs permanent redirects (301) for SEO purposes.
 func RedirectMiddleware(basePath string) gin.HandlerFunc {
+	redirects := []struct {
+		from string
+		to   string
+	}{
+		{from: basePath + "panel/API", to: basePath + "panel/api"},
+		{from: basePath + "xui/API", to: basePath + "panel/api"},
+		{from: basePath + "xui", to: basePath + "panel"},
+	}
+
 	return func(c *gin.Context) {
-		// Redirect from old '/xui' path to '/panel'
-		redirects := map[string]string{
-			"panel/API": "panel/api",
-			"xui/API":   "panel/api",
-			"xui":       "panel",
-		}
-
 		path := c.Request.URL.Path
-		for from, to := range redirects {
-			from, to = basePath+from, basePath+to
-
-			if strings.HasPrefix(path, from) {
-				newPath := to + path[len(from):]
-
+		for _, rule := range redirects {
+			if strings.HasPrefix(path, rule.from) {
+				newPath := rule.to + path[len(rule.from):]
+				if c.Request.URL.RawQuery != "" {
+					newPath += "?" + c.Request.URL.RawQuery
+				}
 				c.Redirect(http.StatusMovedPermanently, newPath)
 				c.Abort()
 				return

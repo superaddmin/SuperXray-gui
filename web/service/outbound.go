@@ -49,7 +49,7 @@ func (s *OutboundService) addOutboundTraffic(tx *gorm.DB, traffics []*xray.Traff
 			var outbound model.OutboundTraffics
 
 			err = tx.Model(&model.OutboundTraffics{}).Where("tag = ?", traffic.Tag).
-				FirstOrCreate(&outbound).Error
+				FirstOrCreate(&outbound, model.OutboundTraffics{Tag: traffic.Tag}).Error
 			if err != nil {
 				return err
 			}
@@ -118,6 +118,14 @@ func (s *OutboundService) TestOutbound(outboundJSON string, testURL string, allO
 	if testURL == "" {
 		testURL = "https://www.google.com/generate_204"
 	}
+	validatedURL, err := ValidatePublicHTTPURL(testURL)
+	if err != nil {
+		return &TestOutboundResult{
+			Success: false,
+			Error:   fmt.Sprintf("Invalid outbound test URL: %v", err),
+		}, nil
+	}
+	testURL = validatedURL
 
 	// Limit to one concurrent test at a time
 	if !testSemaphore.TryLock() {
@@ -335,17 +343,29 @@ func (s *OutboundService) testConnection(proxyPort int, testURL string) (int64, 
 	}
 
 	// Create HTTP client with proxy and keep-alive for connection reuse
+	transport := &http.Transport{
+		Proxy: http.ProxyURL(proxyURLParsed),
+		DialContext: (&net.Dialer{
+			Timeout:   5 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		MaxIdleConns:       1,
+		IdleConnTimeout:    10 * time.Second,
+		DisableCompression: true,
+	}
+	defer transport.CloseIdleConnections()
+
 	client := &http.Client{
-		Timeout: 10 * time.Second,
-		Transport: &http.Transport{
-			Proxy: http.ProxyURL(proxyURLParsed),
-			DialContext: (&net.Dialer{
-				Timeout:   5 * time.Second,
-				KeepAlive: 30 * time.Second,
-			}).DialContext,
-			MaxIdleConns:       1,
-			IdleConnTimeout:    10 * time.Second,
-			DisableCompression: true,
+		Timeout:   10 * time.Second,
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return fmt.Errorf("stopped after 5 redirects")
+			}
+			if _, err := ValidatePublicHTTPURL(req.URL.String()); err != nil {
+				return err
+			}
+			return nil
 		},
 	}
 
@@ -355,7 +375,7 @@ func (s *OutboundService) testConnection(proxyPort int, testURL string) (int64, 
 	if err != nil {
 		return 0, 0, common.NewErrorf("Request failed: %v", err)
 	}
-	if _, err := io.Copy(io.Discard, warmupResp.Body); err != nil {
+	if _, err := io.Copy(io.Discard, io.LimitReader(warmupResp.Body, 1<<20)); err != nil {
 		_ = warmupResp.Body.Close()
 		return 0, 0, common.NewErrorf("Failed to drain warmup response: %v", err)
 	}
@@ -371,7 +391,7 @@ func (s *OutboundService) testConnection(proxyPort int, testURL string) (int64, 
 	if err != nil {
 		return 0, 0, common.NewErrorf("Request failed: %v", err)
 	}
-	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+	if _, err := io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20)); err != nil {
 		_ = resp.Body.Close()
 		return 0, 0, common.NewErrorf("Failed to drain response: %v", err)
 	}

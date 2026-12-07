@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"github.com/goccy/go-json"
@@ -184,10 +185,10 @@ func (s *SubService) getInboundsBySubId(subId string) ([]*model.Inbound, error) 
 			OR (
 				protocol IN ?
 				AND (
-					JSON_EXTRACT(inbounds.settings, '$.subId') = ?
+					COALESCE(JSON_EXTRACT(inbounds.settings, '$.subId'), JSON_EXTRACT(inbounds.settings, '$.subID'), JSON_EXTRACT(inbounds.settings, '$.sub_id')) = ?
 					OR EXISTS (
 						SELECT 1 FROM JSON_EACH(JSON_EXTRACT(inbounds.settings, '$.accounts')) AS account
-						WHERE JSON_EXTRACT(account.value, '$.subId') = ?
+						WHERE COALESCE(JSON_EXTRACT(account.value, '$.subId'), JSON_EXTRACT(account.value, '$.subID'), JSON_EXTRACT(account.value, '$.sub_id')) = ?
 					)
 				)
 			)
@@ -216,11 +217,11 @@ func (s *SubService) getClientTraffics(traffics []xray.ClientTraffic, email stri
 
 func (s *SubService) getFallbackMaster(dest string, streamSettings string) (string, int, string, error) {
 	db := database.GetDB()
-	var inbound *model.Inbound
+	var inbound model.Inbound
 	err := db.Model(model.Inbound{}).
 		Where("JSON_TYPE(settings, '$.fallbacks') = 'array'").
 		Where("EXISTS (SELECT * FROM json_each(settings, '$.fallbacks') WHERE json_extract(value, '$.dest') = ?)", dest).
-		Find(&inbound).Error
+		First(&inbound).Error
 	if err != nil {
 		return "", 0, "", err
 	}
@@ -235,6 +236,7 @@ func (s *SubService) getFallbackMaster(dest string, streamSettings string) (stri
 	}
 	stream["security"] = masterStream["security"]
 	stream["tlsSettings"] = masterStream["tlsSettings"]
+	stream["realitySettings"] = masterStream["realitySettings"]
 	stream["externalProxy"] = masterStream["externalProxy"]
 	modifiedStream, _ := json.MarshalIndent(stream, "", "  ")
 
@@ -402,15 +404,16 @@ func (s *SubService) genVlessLink(inbound *model.Inbound, email string) string {
 			params,
 			node.Security,
 			func(dest string, port int) string {
-				return fmt.Sprintf("vless://%s@%s:%d", uuid, dest, port)
+				return fmt.Sprintf("vless://%s@%s", uuid, formatHostPort(dest, port))
 			},
 			func(ep map[string]any) string {
-				return s.genRemark(inbound, email, ep["remark"].(string))
+				remark, _ := ep["remark"].(string)
+				return s.genRemark(inbound, email, remark)
 			},
 		)
 	}
 
-	link := fmt.Sprintf("vless://%s@%s:%d", uuid, node.Address, node.Port)
+	link := fmt.Sprintf("vless://%s@%s", uuid, formatHostPort(node.Address, node.Port))
 	return buildLinkWithParams(link, params, s.genRemark(inbound, email, ""))
 }
 
@@ -448,15 +451,16 @@ func (s *SubService) genTrojanLink(inbound *model.Inbound, email string) string 
 			params,
 			node.Security,
 			func(dest string, port int) string {
-				return fmt.Sprintf("trojan://%s@%s:%d", password, dest, port)
+				return fmt.Sprintf("trojan://%s@%s", password, formatHostPort(dest, port))
 			},
 			func(ep map[string]any) string {
-				return s.genRemark(inbound, email, ep["remark"].(string))
+				remark, _ := ep["remark"].(string)
+				return s.genRemark(inbound, email, remark)
 			},
 		)
 	}
 
-	link := fmt.Sprintf("trojan://%s@%s:%d", password, node.Address, node.Port)
+	link := fmt.Sprintf("trojan://%s@%s", password, formatHostPort(node.Address, node.Port))
 	return buildLinkWithParams(link, params, s.genRemark(inbound, email, ""))
 }
 
@@ -501,15 +505,16 @@ func (s *SubService) genShadowsocksLink(inbound *model.Inbound, email string) st
 			proxyParams,
 			node.Security,
 			func(dest string, port int) string {
-				return fmt.Sprintf("ss://%s@%s:%d", base64.StdEncoding.EncodeToString([]byte(encPart)), dest, port)
+				return fmt.Sprintf("ss://%s@%s", base64.StdEncoding.EncodeToString([]byte(encPart)), formatHostPort(dest, port))
 			},
 			func(ep map[string]any) string {
-				return s.genRemark(inbound, email, ep["remark"].(string))
+				remark, _ := ep["remark"].(string)
+				return s.genRemark(inbound, email, remark)
 			},
 		)
 	}
 
-	link := fmt.Sprintf("ss://%s@%s:%d", base64.StdEncoding.EncodeToString([]byte(encPart)), node.Address, node.Port)
+	link := fmt.Sprintf("ss://%s@%s", base64.StdEncoding.EncodeToString([]byte(encPart)), formatHostPort(node.Address, node.Port))
 	return buildLinkWithParams(link, params, s.genRemark(inbound, email, ""))
 }
 
@@ -589,13 +594,13 @@ func (s *SubService) genHysteriaLink(inbound *model.Inbound, email string) strin
 				continue
 			}
 
-			link := fmt.Sprintf("%s://%s@%s:%d", protocol, auth, entry.Dest, entry.Port)
+			link := fmt.Sprintf("%s://%s@%s", protocol, auth, formatHostPort(entry.Dest, entry.Port))
 			links = append(links, buildLinkWithParams(link, params, s.genRemark(inbound, email, entry.Remark)))
 		}
 		return strings.Join(links, "\n")
 	}
 
-	link := fmt.Sprintf("%s://%s@%s:%d", protocol, auth, node.Address, node.Port)
+	link := fmt.Sprintf("%s://%s@%s", protocol, auth, formatHostPort(node.Address, node.Port))
 	return buildLinkWithParams(link, params, s.genRemark(inbound, email, ""))
 }
 
@@ -632,11 +637,19 @@ func hysteriaHopPorts(stream map[string]any) string {
 	return strings.TrimSpace(ports)
 }
 
-func (s *SubService) resolveInboundAddress(inbound *model.Inbound) string {
-	if inbound.Listen == "" || inbound.Listen == "0.0.0.0" || inbound.Listen == "::" || inbound.Listen == "::0" {
-		return s.address
+func formatHostPort(host string, port int) string {
+	return net.JoinHostPort(strings.Trim(strings.TrimSpace(host), "[]"), strconv.Itoa(port))
+}
+
+func resolveTargetAddress(listen, fallbackHost string) string {
+	if listen == "" || listen == "0.0.0.0" || listen == "::" || listen == "::0" {
+		return strings.Trim(strings.TrimSpace(fallbackHost), "[]")
 	}
-	return inbound.Listen
+	return strings.Trim(strings.TrimSpace(listen), "[]")
+}
+
+func (s *SubService) resolveInboundAddress(inbound *model.Inbound) string {
+	return resolveTargetAddress(inbound.Listen, s.address)
 }
 
 func findClientIndex(clients []model.Client, email string) int {
@@ -1072,8 +1085,17 @@ func cloneStringMap(source map[string]string) map[string]string {
 }
 
 func (s *SubService) genRemark(inbound *model.Inbound, email string, extra string) string {
-	separationChar := string(s.remarkModel[0])
-	orderChars := s.remarkModel[1:]
+	remarkModel := s.remarkModel
+	if remarkModel == "" {
+		remarkModel = "-ieo"
+	}
+	firstRune, firstSize := utf8.DecodeRuneInString(remarkModel)
+	if firstRune == utf8.RuneError && firstSize <= 1 {
+		firstRune = '-'
+		firstSize = 1
+	}
+	separationChar := string(firstRune)
+	orderChars := remarkModel[firstSize:]
 	orders := map[byte]string{
 		'i': "",
 		'e': "",
@@ -1120,7 +1142,7 @@ func (s *SubService) genRemark(inbound *model.Inbound, email string, extra strin
 			now := time.Now().Unix()
 			switch exp := stats.ExpiryTime / 1000; {
 			case exp > 0:
-				remainingSeconds := exp - now
+				remainingSeconds := max(exp-now, 0)
 				days := remainingSeconds / 86400
 				hours := (remainingSeconds % 86400) / 3600
 				minutes := (remainingSeconds % 3600) / 60
@@ -1136,9 +1158,10 @@ func (s *SubService) genRemark(inbound *model.Inbound, email string, extra strin
 					remark = append(remark, fmt.Sprintf("%dM⏳", minutes))
 				}
 			case exp < 0:
-				days := exp / -86400
-				hours := (exp % -86400) / 3600
-				minutes := (exp % -3600) / 60
+				remainingSeconds := -exp
+				days := remainingSeconds / 86400
+				hours := (remainingSeconds % 86400) / 3600
+				minutes := (remainingSeconds % 3600) / 60
 				if days > 0 {
 					if hours > 0 {
 						remark = append(remark, fmt.Sprintf("%dD,%dH⏳", days, hours))
@@ -1692,8 +1715,8 @@ func (s *SubService) getBaseSchemeAndHost(requestScheme, requestHostWithPort str
 		scheme = "https"
 	}
 
-	// Build host:port, always include port for clarity
-	hostWithPort := fmt.Sprintf("%s:%d", subDomain, subPort)
+	// Build host:port, handling IPv6 brackets cleanly
+	hostWithPort := formatHostPort(subDomain, subPort)
 
 	return scheme, hostWithPort
 }
@@ -1731,10 +1754,14 @@ func parseSafeRequestHost(rawHost string) (host string, hostWithPort string, ok 
 			if parsedHost == "" || port == "" {
 				return "", "", false
 			}
-			return parsedHost, rawHost, true
+			return strings.Trim(parsedHost, "[]"), rawHost, true
 		}
 		if strings.Count(rawHost, ":") > 1 {
-			return rawHost, rawHost, true
+			bareHost := strings.Trim(rawHost, "[]")
+			if net.ParseIP(bareHost) == nil {
+				return "", "", false
+			}
+			return bareHost, "[" + bareHost + "]", true
 		}
 		return "", "", false
 	}

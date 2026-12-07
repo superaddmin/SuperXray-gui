@@ -82,6 +82,13 @@ type AllSetting struct {
 	SubJsonURI                  string `json:"subJsonURI" form:"subJsonURI"`                                   // JSON subscription server URI
 	SubClashEnable              bool   `json:"subClashEnable" form:"subClashEnable"`                           // Enable Clash/Mihomo subscription endpoint
 	SubClashFullTemplateEnable  bool   `json:"subClashFullTemplateEnable" form:"subClashFullTemplateEnable"`   // Emit DNS, sniffer and remote rule providers in Clash subscriptions
+	SubClashAiPolicyMode        string `json:"subClashAiPolicyMode" form:"subClashAiPolicyMode"`               // AI anti-leak policy mode: claude-only | split | unified
+	SubClashAiGroupType         string `json:"subClashAiGroupType" form:"subClashAiGroupType"`                 // AI group type: select | fallback
+	SubClashAiResidentialOnly   bool   `json:"subClashAiResidentialOnly" form:"subClashAiResidentialOnly"`     // Prefer/restrict AI groups to residential-bound nodes when available
+	SubClashAiBlockQuic         bool   `json:"subClashAiBlockQuic" form:"subClashAiBlockQuic"`                 // Emit explicit UDP/443 QUIC block rules in full template AI policy
+	SubClashDnsFollowAiGroup    bool   `json:"subClashDnsFollowAiGroup" form:"subClashDnsFollowAiGroup"`       // Bind AI DoH nameserver-policy queries to AI-DNS group in full template
+	SubClashAiExtraRules        string `json:"subClashAiExtraRules" form:"subClashAiExtraRules"`               // Additional validated AI domain rules (<platform>:<DOMAIN|DOMAIN-SUFFIX>,<domain>)
+	SubClashRuleProviderBase    string `json:"subClashRuleProviderBase" form:"subClashRuleProviderBase"`       // Optional pinned HTTPS base URL for Clash rule-providers
 	SubClashPath                string `json:"subClashPath" form:"subClashPath"`                               // Path for Clash/Mihomo subscription endpoint
 	SubClashURI                 string `json:"subClashURI" form:"subClashURI"`                                 // Clash/Mihomo subscription server URI
 	SubJsonFragment             string `json:"subJsonFragment" form:"subJsonFragment"`                         // JSON subscription fragment configuration
@@ -199,6 +206,35 @@ func (s *AllSetting) CheckValid() error {
 	if err != nil {
 		return common.NewError("time location not exist:", s.TimeLocation)
 	}
+
+	s.SubClashAiPolicyMode = strings.ToLower(strings.TrimSpace(s.SubClashAiPolicyMode))
+	if s.SubClashAiPolicyMode == "" {
+		s.SubClashAiPolicyMode = ClashAIPolicyModeClaudeOnly
+	}
+	switch s.SubClashAiPolicyMode {
+	case ClashAIPolicyModeClaudeOnly, ClashAIPolicyModeSplit, ClashAIPolicyModeUnified:
+	default:
+		return common.NewError("subClashAiPolicyMode is invalid:", s.SubClashAiPolicyMode)
+	}
+
+	s.SubClashAiGroupType = strings.ToLower(strings.TrimSpace(s.SubClashAiGroupType))
+	if s.SubClashAiGroupType == "" {
+		s.SubClashAiGroupType = ClashAIGroupTypeSelect
+	}
+	switch s.SubClashAiGroupType {
+	case ClashAIGroupTypeSelect, ClashAIGroupTypeFallback:
+	default:
+		return common.NewError("subClashAiGroupType is invalid:", s.SubClashAiGroupType)
+	}
+
+	if _, err := ValidateClashAIExtraRules(s.SubClashAiExtraRules); err != nil {
+		return err
+	}
+	normalizedBase, err := ValidateClashRuleProviderBase(s.SubClashRuleProviderBase)
+	if err != nil {
+		return err
+	}
+	s.SubClashRuleProviderBase = normalizedBase
 
 	return nil
 }

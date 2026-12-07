@@ -13,6 +13,8 @@ release_repo="${XUI_RELEASE_REPO:=superaddmin/SuperXray-gui}"
 raw_base="https://raw.githubusercontent.com/${script_repo}/main"
 release_base="https://github.com/${release_repo}"
 release_api="https://api.github.com/repos/${release_repo}"
+RELEASE_TAG=""
+RELEASE_TAG_SOURCE=""
 
 # Check command exist function
 _command_exists() {
@@ -53,13 +55,8 @@ echo "The OS release is: $release"
 arch() {
     case "$(uname -m)" in
         x86_64 | x64 | amd64) echo 'amd64' ;;
-        i*86 | x86) echo '386' ;;
         armv8* | arm64 | aarch64) echo 'arm64' ;;
-        armv7* | arm) echo 'armv7' ;;
-        armv6*) echo 'armv6' ;;
-        armv5*) echo 'armv5' ;;
-        s390x) echo 's390x' ;;
-        *) echo -e "${red}Unsupported CPU architecture!${plain}" >&2; return 2;;
+        *) echo -e "${red}Unsupported CPU architecture: $(uname -m). SuperXray releases only publish amd64 and arm64.${plain}" >&2; return 1 ;;
     esac
 }
 
@@ -101,33 +98,97 @@ gen_random_string() {
         | head -c "$length"
 }
 
+run_downloaded_script() (
+    local url="$1" interpreter="$2" script
+    shift 2
+    script=$(mktemp) || exit 1
+    trap 'rm -f -- "$script"' EXIT
+    if ! "$curl_bin" -fLsS -o "$script" "$url" && ! "$curl_bin" -4fLsS -o "$script" "$url"; then
+        exit 1
+    fi
+    [[ -s "$script" ]] || exit 1
+    "$interpreter" "$script" "$@"
+)
+
+extract_release_tag() {
+    grep -m1 '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/'
+}
+
+fetch_latest_release_tag() {
+    local ip_opt="$1"
+    local curl_args=(-fsSLH "Accept: application/vnd.github+json")
+    [[ -n "${ip_opt}" ]] && curl_args=("${ip_opt}" "${curl_args[@]}")
+    "$curl_bin" "${curl_args[@]}" "${release_api}/releases/latest" 2>/dev/null | extract_release_tag
+}
+
+fetch_first_release_tag() {
+    local ip_opt="$1"
+    local curl_args=(-fsSLH "Accept: application/vnd.github+json")
+    [[ -n "${ip_opt}" ]] && curl_args=("${ip_opt}" "${curl_args[@]}")
+    "$curl_bin" "${curl_args[@]}" "${release_api}/releases?per_page=10" 2>/dev/null | extract_release_tag
+}
+
+resolve_release_tag() {
+    local tag=""
+
+    tag=$(fetch_latest_release_tag "")
+    if [[ -n "${tag}" ]]; then
+        RELEASE_TAG="${tag}"
+        RELEASE_TAG_SOURCE="latest"
+        return 0
+    fi
+
+    tag=$(fetch_first_release_tag "")
+    if [[ -n "${tag}" ]]; then
+        RELEASE_TAG="${tag}"
+        RELEASE_TAG_SOURCE="release-list"
+        return 0
+    fi
+
+    tag=$(fetch_latest_release_tag "-4")
+    if [[ -n "${tag}" ]]; then
+        RELEASE_TAG="${tag}"
+        RELEASE_TAG_SOURCE="latest-ipv4"
+        return 0
+    fi
+
+    tag=$(fetch_first_release_tag "-4")
+    if [[ -n "${tag}" ]]; then
+        RELEASE_TAG="${tag}"
+        RELEASE_TAG_SOURCE="release-list-ipv4"
+        return 0
+    fi
+
+    return 1
+}
+
 install_base() {
     echo -e "${green}Updating and install dependency packages...${plain}"
     case "${release}" in
         ubuntu | debian | armbian)
-            apt-get update >/dev/null 2>&1 && apt-get install -y -q cron curl tar tzdata socat openssl >/dev/null 2>&1
+            apt-get update >/dev/null 2>&1 && apt-get install -y -q cron curl tar tzdata socat ca-certificates openssl >/dev/null 2>&1
         ;;
         fedora | amzn | virtuozzo | rhel | almalinux | rocky | ol)
-            dnf -y update >/dev/null 2>&1 && dnf install -y -q cronie curl tar tzdata socat openssl >/dev/null 2>&1
+            dnf -y update >/dev/null 2>&1 && dnf install -y -q cronie curl tar tzdata socat ca-certificates openssl >/dev/null 2>&1
         ;;
         centos)
             if [[ "${VERSION_ID}" =~ ^7 ]]; then
-                yum -y update >/dev/null 2>&1 && yum install -y -q cronie curl tar tzdata socat openssl >/dev/null 2>&1
+                yum -y update >/dev/null 2>&1 && yum install -y -q cronie curl tar tzdata socat ca-certificates openssl >/dev/null 2>&1
             else
-                dnf -y update >/dev/null 2>&1 && dnf install -y -q cronie curl tar tzdata socat openssl >/dev/null 2>&1
+                dnf -y update >/dev/null 2>&1 && dnf install -y -q cronie curl tar tzdata socat ca-certificates openssl >/dev/null 2>&1
             fi
         ;;
         arch | manjaro | parch)
-            pacman -Syu >/dev/null 2>&1 && pacman -Syu --noconfirm cronie curl tar tzdata socat openssl >/dev/null 2>&1
+            pacman -Syu >/dev/null 2>&1 && pacman -Syu --noconfirm cronie curl tar tzdata socat ca-certificates openssl >/dev/null 2>&1
         ;;
         opensuse-tumbleweed | opensuse-leap)
-            zypper refresh >/dev/null 2>&1 && zypper -q install -y cron curl tar timezone socat openssl >/dev/null 2>&1
+            zypper refresh >/dev/null 2>&1 && zypper -q install -y cron curl tar timezone socat ca-certificates openssl >/dev/null 2>&1
         ;;
         alpine)
-            apk update >/dev/null 2>&1 && apk add dcron curl tar tzdata socat openssl>/dev/null 2>&1
+            apk update >/dev/null 2>&1 && apk add dcron curl tar tzdata socat ca-certificates openssl coreutils >/dev/null 2>&1
         ;;
         *)
-            apt-get update >/dev/null 2>&1 && apt install -y -q cron curl tar tzdata socat openssl >/dev/null 2>&1
+            apt-get update >/dev/null 2>&1 && apt install -y -q cron curl tar tzdata socat ca-certificates openssl >/dev/null 2>&1
         ;;
     esac
 }
@@ -135,7 +196,7 @@ install_base() {
 install_acme() {
     echo -e "${green}Installing acme.sh for SSL certificate management...${plain}"
     cd ~ || return 1
-    if ! curl -s https://get.acme.sh | sh >/dev/null 2>&1; then
+    if ! run_downloaded_script https://get.acme.sh sh >/dev/null 2>&1; then
         echo -e "${red}Failed to install acme.sh${plain}"
         return 1
     else
@@ -299,7 +360,7 @@ ssl_cert_issue() {
     if ! command -v ~/.acme.sh/acme.sh &>/dev/null; then
         echo "acme.sh could not be found. Installing now..."
         cd ~ || return 1
-        if ! curl -s https://get.acme.sh | sh; then
+        if ! run_downloaded_script https://get.acme.sh sh; then
             echo -e "${red}Failed to install acme.sh${plain}"
             return 1
         else
@@ -350,9 +411,10 @@ ssl_cert_issue() {
     fi
 
     # get the port number for the standalone server
-    local WebPort=80
+    local WebPort=""
     read -rp "Please choose which port to use (default is 80): " WebPort
-    if [[ ${WebPort} -gt 65535 || ${WebPort} -lt 1 ]]; then
+    WebPort="${WebPort:-80}"
+    if ! [[ "${WebPort}" =~ ^[0-9]+$ ]] || ((WebPort < 1 || WebPort > 65535)); then
         echo -e "${yellow}Your input ${WebPort} is invalid, will use default port 80.${plain}"
         WebPort=80
     fi
@@ -841,14 +903,10 @@ update_x-ui() {
     
     echo -e "${green}Downloading new x-ui version...${plain}"
     
-    tag_version=$("$curl_bin" -Ls "${release_api}/releases/latest" 2>/dev/null | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/')
-    if [[ -z "$tag_version" ]]; then
-        echo -e "${yellow}Trying to fetch version with IPv4...${plain}"
-        tag_version=$("$curl_bin" -4 -Ls "${release_api}/releases/latest" | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/')
-        if [[ -z "$tag_version" ]]; then
-            _fail "ERROR: Failed to fetch x-ui version, it may be due to GitHub API restrictions, please try it later"
-        fi
+    if ! resolve_release_tag || [[ -z "${RELEASE_TAG}" ]]; then
+        _fail "ERROR: Failed to fetch x-ui version, it may be due to GitHub API restrictions, please try it later"
     fi
+    tag_version="${RELEASE_TAG}"
     echo -e "Got x-ui latest version: ${tag_version}, beginning the installation..."
     if ! "$curl_bin" -fLRo "$release_stage/release.tar.gz" "${release_base}/releases/download/${tag_version}/x-ui-linux-${package_arch}.tar.gz" 2>/dev/null; then
         echo -e "${yellow}Trying to fetch version with IPv4...${plain}"
@@ -863,15 +921,13 @@ update_x-ui() {
     if [[ ! -f "$release_unit" ]]; then
         _fail "ERROR: Existing service unit not found."
     fi
+    raw_base="https://raw.githubusercontent.com/${script_repo}/${tag_version}"
     if ! "$curl_bin" -fLRo "$release_stage/menu.sh" "${raw_base}/x-ui.sh" &&
        ! "$curl_bin" -4fLRo "$release_stage/menu.sh" "${raw_base}/x-ui.sh"; then
         _fail "ERROR: Failed to download x-ui.sh."
     fi
     stop_release_service || exit 1
 
-    case "$package_arch" in
-        armv5|armv6|armv7) mv -f -- "$release_stage/unpacked/x-ui/bin/xray-linux-$package_arch" "$release_stage/unpacked/x-ui/bin/xray-linux-arm" || exit 1 ;;
-    esac
     switch_release || exit 1
     cd "$xui_folder" || exit 1
     install_release_menu || exit 1

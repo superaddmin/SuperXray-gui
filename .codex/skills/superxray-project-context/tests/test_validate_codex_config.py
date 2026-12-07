@@ -156,7 +156,11 @@ default_prompt: Validate the project context.
         self.write(".codex/skills/superxray-project-context/scripts/validate_codex_config.py", "# placeholder\n")
         self.write(".codex/skills/superxray-project-context/scripts/validate_skill_formats.py", "# placeholder\n")
         self.write(".codex/skills/superxray-project-context/tests/test_validate_codex_config.py", "# placeholder\n")
-        for skill_name in ["superxray-ui-first-migration", "superxray-release-cicd"]:
+        for skill_name in [
+            "superxray-ui-first-migration",
+            "superxray-release-cicd",
+            "superxray-server-deployment",
+        ]:
             self.write(
                 f".codex/skills/{skill_name}/SKILL.md",
                 f"""---

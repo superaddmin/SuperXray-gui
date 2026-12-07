@@ -20,11 +20,15 @@ type RateLimitOptions struct {
 	OnLimitExceeded func(*gin.Context)
 }
 
+const maxRateLimitClients = 10000
+
 type fixedWindowRateLimiter struct {
-	limit   int
-	window  time.Duration
-	mu      sync.Mutex
-	clients map[string]fixedWindowCounter
+	limit       int
+	window      time.Duration
+	maxClients  int
+	lastCleanup time.Time
+	mu          sync.Mutex
+	clients     map[string]fixedWindowCounter
 }
 
 type fixedWindowCounter struct {
@@ -34,15 +38,44 @@ type fixedWindowCounter struct {
 
 func newFixedWindowRateLimiter(limit int, window time.Duration) *fixedWindowRateLimiter {
 	return &fixedWindowRateLimiter{
-		limit:   limit,
-		window:  window,
-		clients: map[string]fixedWindowCounter{},
+		limit:      limit,
+		window:     window,
+		maxClients: maxRateLimitClients,
+		clients:    map[string]fixedWindowCounter{},
+	}
+}
+
+func (l *fixedWindowRateLimiter) pruneLocked(now time.Time) {
+	if !l.lastCleanup.IsZero() && now.Sub(l.lastCleanup) < l.window && len(l.clients) < l.maxClients {
+		return
+	}
+	l.lastCleanup = now
+	for k, c := range l.clients {
+		if !now.Before(c.windowStart.Add(l.window)) {
+			delete(l.clients, k)
+		}
+	}
+	for len(l.clients) >= l.maxClients {
+		var oldestKey string
+		var oldestTime time.Time
+		for k, c := range l.clients {
+			if oldestKey == "" || c.windowStart.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = c.windowStart
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(l.clients, oldestKey)
 	}
 }
 
 func (l *fixedWindowRateLimiter) allow(key string, now time.Time) (bool, time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+
+	l.pruneLocked(now)
 
 	counter := l.clients[key]
 	if counter.windowStart.IsZero() || !now.Before(counter.windowStart.Add(l.window)) {

@@ -28,6 +28,7 @@ func NewRepositories(db *gorm.DB) *Repositories {
 
 type UserRepository interface {
 	First() (*model.User, error)
+	FindByID(id int) (*model.User, error)
 	FindByUsername(username string) (*model.User, error)
 	Save(user *model.User) error
 	UpdateCredentials(id int, username string, password string) error
@@ -119,6 +120,14 @@ type GormUserRepository struct {
 func (r *GormUserRepository) First() (*model.User, error) {
 	user := new(model.User)
 	if err := r.db.Model(model.User{}).First(user).Error; err != nil {
+		return nil, err
+	}
+	return user, nil
+}
+
+func (r *GormUserRepository) FindByID(id int) (*model.User, error) {
+	user := new(model.User)
+	if err := r.db.Model(model.User{}).Where("id = ?", id).First(user).Error; err != nil {
 		return nil, err
 	}
 	return user, nil

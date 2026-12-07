@@ -616,6 +616,24 @@
           "subCertFile": {
             "type": "string"
           },
+          "subClashAiBlockQuic": {
+            "type": "boolean"
+          },
+          "subClashAiExtraRules": {
+            "type": "string"
+          },
+          "subClashAiGroupType": {
+            "type": "string"
+          },
+          "subClashAiPolicyMode": {
+            "type": "string"
+          },
+          "subClashAiResidentialOnly": {
+            "type": "boolean"
+          },
+          "subClashDnsFollowAiGroup": {
+            "type": "boolean"
+          },
           "subClashEnable": {
             "type": "boolean"
           },
@@ -623,6 +641,9 @@
             "type": "boolean"
           },
           "subClashPath": {
+            "type": "string"
+          },
+          "subClashRuleProviderBase": {
             "type": "string"
           },
           "subClashURI": {

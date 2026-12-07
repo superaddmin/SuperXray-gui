@@ -17,9 +17,14 @@ import (
 // allowing httptest servers on localhost. It restores the original on cleanup.
 func disableSSRFCheck(t *testing.T) {
 	t.Helper()
-	orig := checkSSRF
+	origCheck := checkSSRF
+	origResolve := resolveSafeDialIP
 	checkSSRF = func(_ context.Context, _ string) error { return nil }
-	t.Cleanup(func() { checkSSRF = orig })
+	resolveSafeDialIP = func(_ context.Context, hostname string) (string, error) { return hostname, nil }
+	t.Cleanup(func() {
+		checkSSRF = origCheck
+		resolveSafeDialIP = origResolve
+	})
 }
 
 func TestNormalizeAliasKey(t *testing.T) {

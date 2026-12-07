@@ -9,7 +9,7 @@ import (
 	"io"
 	"log"
 	"os"
-	"path"
+	"path/filepath"
 	"slices"
 	"sync/atomic"
 	"time"
@@ -172,7 +172,7 @@ func PrepareDB(dbPath string) (*gorm.DB, error) {
 // PrepareDBWithMigration runs migrate inside the initialization transaction.
 // The hook must use the supplied transaction and must not publish it globally.
 func PrepareDBWithMigration(dbPath string, migrate func(*gorm.DB) error) (*gorm.DB, error) {
-	dir := path.Dir(dbPath)
+	dir := filepath.Dir(dbPath)
 	err := os.MkdirAll(dir, 0o750)
 	if err != nil {
 		return nil, err
@@ -210,6 +210,13 @@ func PrepareDBWithMigration(dbPath string, migrate func(*gorm.DB) error) (*gorm.
 		}
 		_ = closeGormDB(gdb)
 	}()
+
+	if err := gdb.Exec("PRAGMA busy_timeout = 5000;").Error; err != nil {
+		return nil, err
+	}
+	if err := gdb.Exec("PRAGMA journal_mode = WAL;").Error; err != nil {
+		return nil, err
+	}
 
 	err = gdb.Transaction(func(tx *gorm.DB) error {
 		if err := initModels(tx); err != nil {

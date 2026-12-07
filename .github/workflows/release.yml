@@ -8,11 +8,15 @@ on:
     tags:
       - "v*.*.*"
     paths:
+      - "**.go"
       - "**.js"
+      - "**.ts"
+      - "**.vue"
       - "**.css"
       - "**.html"
       - "**.sh"
-      - "**.go"
+      - "Dockerfile"
+      - "frontend/**"
       - "go.mod"
       - "go.sum"
       - "x-ui.service.debian"
@@ -20,7 +24,7 @@ on:
       - "x-ui.service.rhel"
       - "scripts/**"
       - ".codex/**"
-      - ".github/workflows/release.yml"
+      - ".github/workflows/**"
       - ".github/agentic-workflows/**"
       - "CHANGELOG.md"
       - "config/version"
@@ -52,9 +56,13 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: Check go.mod tidy
+        run: go mod tidy -diff
+
       - name: Check formatting
         run: |
-          unformatted=$(gofmt -l .)
+          mapfile -t go_files < <(git ls-files '*.go')
+          unformatted=$(gofmt -l "${go_files[@]}")
           if [ -n "$unformatted" ]; then
             echo "These files are not gofmt-formatted:"
             echo "$unformatted"
@@ -76,11 +84,75 @@ jobs:
       - name: Run tests
         run: go test -race -shuffle=on ./...
 
+  frontend:
+    name: Validate Frontend
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Format check
+        run: npm run format
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Build production UI
+        run: npm run build
+
+  shell-and-governance:
+    name: Validate Shell and Governance
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Check shell script syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          for script in install.sh update.sh x-ui.sh DockerEntrypoint.sh DockerInit.sh scripts/gateway-egress-validate.sh tests/ops-scripts.sh; do
+            bash -n "$script"
+          done
+          bash tests/ops-scripts.sh
+
+      - name: Validate Codex governance config
+        run: |
+          python .codex/skills/superxray-project-context/scripts/validate_codex_config.py
+          python -m unittest discover -s .codex/skills/superxray-project-context/tests -p 'test_*.py'
+          python -m unittest discover -s .codex/skills/superxray-release-cicd/tests -p 'test_*.py'
+          python -m unittest discover -s .codex/skills/superxray-server-deployment/tests -p 'test_*.py'
+
   build:
     name: Build Linux (${{ matrix.platform }})
-    needs: analyze
+    needs: [analyze, frontend, shell-and-governance]
     permissions:
-      contents: write
+      contents: read
     strategy:
       fail-fast: true
       matrix:
@@ -184,8 +256,32 @@ jobs:
           name: x-ui-linux-${{ matrix.platform }}
           path: ./x-ui-linux-${{ matrix.platform }}.tar.gz
 
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v5
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum x-ui-linux-*.tar.gz > SHA256SUMS
+
       - name: Generate release notes
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
         id: release_notes
         shell: bash
         run: |
@@ -207,14 +303,11 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Upload files to GH release
-        uses: svenstaro/upload-release-action@v2
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
         with:
-          repo_token: ${{ secrets.GITHUB_TOKEN }}
-          tag: ${{ github.ref_name }}
-          file: x-ui-linux-${{ matrix.platform }}.tar.gz
-          asset_name: x-ui-linux-${{ matrix.platform }}.tar.gz
-          overwrite: true
-          release_name: ${{ github.ref_name }}
+          files: |
+            dist/x-ui-linux-*.tar.gz
+            dist/SHA256SUMS
+          name: ${{ github.ref_name }}
           body: ${{ steps.release_notes.outputs.body }}
           prerelease: ${{ contains(github.ref_name, '-') }}

@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/superaddmin/SuperXray-gui/v2/logger"
 
@@ -17,6 +18,7 @@ import (
 )
 
 var (
+	i18nMu       sync.RWMutex
 	i18nBundle   *i18n.Bundle
 	LocalizerWeb *i18n.Localizer
 	LocalizerBot *i18n.Localizer
@@ -38,13 +40,17 @@ type SettingService interface {
 // InitLocalizer initializes the internationalization system with embedded translation files.
 func InitLocalizer(i18nFS embed.FS, settingService SettingService) error {
 	// set default bundle to English
-	i18nBundle = i18n.NewBundle(language.MustParse("en-US"))
-	i18nBundle.RegisterUnmarshalFunc("toml", toml.Unmarshal)
+	bundle := i18n.NewBundle(language.MustParse("en-US"))
+	bundle.RegisterUnmarshalFunc("toml", toml.Unmarshal)
 
 	// parse files
-	if err := parseTranslationFiles(i18nFS, i18nBundle); err != nil {
+	if err := parseTranslationFiles(i18nFS, bundle); err != nil {
 		return err
 	}
+
+	i18nMu.Lock()
+	i18nBundle = bundle
+	i18nMu.Unlock()
 
 	// setup bot locale
 	if err := initTGBotLocalizer(settingService); err != nil {
@@ -74,18 +80,24 @@ func createTemplateData(params []string, separator ...string) map[string]any {
 // It supports both bot and web contexts, with optional template parameters.
 // Returns the localized message or an empty string if localization fails.
 func I18n(i18nType I18nType, key string, params ...string) string {
+	i18nMu.RLock()
 	var localizer *i18n.Localizer
-
 	switch i18nType {
 	case "bot":
 		localizer = LocalizerBot
 	case "web":
 		localizer = LocalizerWeb
 	default:
+		i18nMu.RUnlock()
 		logger.Errorf("Invalid type for I18n: %s", i18nType)
 		return ""
 	}
+	i18nMu.RUnlock()
 
+	return localizeWithLocalizer(localizer, key, params...)
+}
+
+func localizeWithLocalizer(localizer *i18n.Localizer, key string, params ...string) string {
 	templateData := createTemplateData(params)
 
 	if localizer == nil {
@@ -112,25 +124,41 @@ func initTGBotLocalizer(settingService SettingService) error {
 		return err
 	}
 
+	i18nMu.Lock()
+	defer i18nMu.Unlock()
 	LocalizerBot = i18n.NewLocalizer(i18nBundle, botLang)
 	return nil
 }
 
+func ensureBundle() *i18n.Bundle {
+	i18nMu.RLock()
+	bundle := i18nBundle
+	i18nMu.RUnlock()
+	if bundle != nil {
+		return bundle
+	}
+
+	i18nMu.Lock()
+	defer i18nMu.Unlock()
+	if i18nBundle == nil {
+		newBundle := i18n.NewBundle(language.MustParse("en-US"))
+		newBundle.RegisterUnmarshalFunc("toml", toml.Unmarshal)
+		// Try lazy-load from disk when running sub server without InitLocalizer
+		if err := loadTranslationsFromDisk(newBundle); err != nil {
+			logger.Warning("i18n lazy load failed:", err)
+		}
+		i18nBundle = newBundle
+	}
+	return i18nBundle
+}
+
 // LocalizerMiddleware returns a Gin middleware that sets up localization for web requests.
 // It determines the user's language from cookies or Accept-Language header,
-// creates a localizer instance, and stores it in the Gin context for use in handlers.
+// creates a request-scoped localizer instance, and stores it in the Gin context for use in handlers.
 // Also provides the I18n function in the context for controllers that emit localized responses.
 func LocalizerMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// Ensure bundle is initialized so creating a Localizer won't panic
-		if i18nBundle == nil {
-			i18nBundle = i18n.NewBundle(language.MustParse("en-US"))
-			i18nBundle.RegisterUnmarshalFunc("toml", toml.Unmarshal)
-			// Try lazy-load from disk when running sub server without InitLocalizer
-			if err := loadTranslationsFromDisk(i18nBundle); err != nil {
-				logger.Warning("i18n lazy load failed:", err)
-			}
-		}
+		bundle := ensureBundle()
 		var lang string
 
 		if cookie, err := c.Request.Cookie("lang"); err == nil {
@@ -139,10 +167,16 @@ func LocalizerMiddleware() gin.HandlerFunc {
 			lang = c.GetHeader("Accept-Language")
 		}
 
-		LocalizerWeb = i18n.NewLocalizer(i18nBundle, lang)
+		reqLocalizer := i18n.NewLocalizer(bundle, lang)
+		reqI18n := func(i18nType I18nType, key string, params ...string) string {
+			if i18nType == Web {
+				return localizeWithLocalizer(reqLocalizer, key, params...)
+			}
+			return I18n(i18nType, key, params...)
+		}
 
-		c.Set("localizer", LocalizerWeb)
-		c.Set("I18n", I18n)
+		c.Set("localizer", reqLocalizer)
+		c.Set("I18n", reqI18n)
 		c.Next()
 	}
 }

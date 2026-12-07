@@ -183,3 +183,10 @@ test('xray view renders gateway actions and labels through i18n keys', () => {
   assert.doesNotMatch(source, />\s*Copy Manifest\s*</);
   assert.doesNotMatch(source, />\s*Download Manifest\s*</);
 });
+
+test('xray view exposes residential clash linkage diagnostic alert', () => {
+  assert.match(source, /class="residential-linkage-alert"/);
+  assert.match(source, /residentialClashLinkageSummary/);
+  assert.match(source, /Balancer ai-residential: fail-closed \(fallbackTag=blocked\)/);
+  assert.match(source, /Unreplaced freedom placeholders:/);
+});

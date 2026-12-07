@@ -6,13 +6,21 @@ import "net"
 // It returns AutoHttpsConn connections that handle HTTP to HTTPS redirection.
 type AutoHttpsListener struct {
 	net.Listener
+	allowedDomain string
 }
 
 // NewAutoHttpsListener creates a new AutoHttpsListener that wraps the given listener.
 // It enables automatic redirection of HTTP requests to HTTPS for all accepted connections.
 func NewAutoHttpsListener(listener net.Listener) net.Listener {
+	return NewAutoHttpsListenerWithDomain(listener, "")
+}
+
+// NewAutoHttpsListenerWithDomain creates an AutoHttpsListener that only redirects requests
+// whose Host matches allowedDomain (when non-empty).
+func NewAutoHttpsListenerWithDomain(listener net.Listener, allowedDomain string) net.Listener {
 	return &AutoHttpsListener{
-		Listener: listener,
+		Listener:      listener,
+		allowedDomain: allowedDomain,
 	}
 }
 
@@ -23,5 +31,5 @@ func (l *AutoHttpsListener) Accept() (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return NewAutoHttpsConn(conn), nil
+	return NewAutoHttpsConnWithDomain(conn, l.allowedDomain), nil
 }

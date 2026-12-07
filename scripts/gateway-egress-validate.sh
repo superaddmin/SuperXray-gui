@@ -209,8 +209,24 @@ check_firewall_evidence() {
     {
       if have nft; then nft list ruleset 2>/dev/null; fi
       if have iptables-save; then iptables-save 2>/dev/null; fi
-    } | grep -E "(${ports}|${GATEWAY_ALLOWED_SOURCE_CIDR})" || true
+    } | { grep -E "(${ports})" || true; } | grep -F -- "$GATEWAY_ALLOWED_SOURCE_CIDR" || true
   )"
+  if [ -z "$evidence" ]; then
+    evidence="$(
+      {
+        if have nft; then nft list ruleset 2>/dev/null; fi
+        if have iptables-save; then iptables-save 2>/dev/null; fi
+      } | grep -F -- "$GATEWAY_ALLOWED_SOURCE_CIDR" || true
+    )"
+  fi
+  if [ -z "$evidence" ]; then
+    evidence="$(
+      {
+        if have nft; then nft list ruleset 2>/dev/null; fi
+        if have iptables-save; then iptables-save 2>/dev/null; fi
+      } | grep -E "(${ports})" || true
+    )"
+  fi
 
   if [ -z "$evidence" ]; then
     if [ "$GATEWAY_SECURITY_MODE" = "production" ]; then
@@ -490,7 +506,8 @@ validate_probe_url() {
       ;;
   esac
 
-  host_port="$(printf '%s' "$url" | sed -E 's#^[A-Za-z][A-Za-z0-9+.-]*://([^/@/]+).*#\1#')"
+  host_port="$(printf '%s' "$url" | sed -E 's#^[A-Za-z][A-Za-z0-9+.-]*://([^/]+).*#\1#')"
+  host_port="${host_port##*@}"
   case "$host_port" in
     \[*\]*)
       host="$(printf '%s' "$host_port" | sed -E 's/^\[([^]]+)\].*$/\1/')"
@@ -514,9 +531,14 @@ curl_probe() {
   local output
 
   if [ -n "$GATEWAY_SOCKS_USERNAME" ] || [ -n "$GATEWAY_SOCKS_PASSWORD" ]; then
-    output="$(curl -sS -o /dev/null \
+    local escaped_user escaped_pass
+    escaped_user="${GATEWAY_SOCKS_USERNAME//\\/\\\\}"
+    escaped_user="${escaped_user//\"/\\\"}"
+    escaped_pass="${GATEWAY_SOCKS_PASSWORD//\\/\\\\}"
+    escaped_pass="${escaped_pass//\"/\\\"}"
+    output="$(printf 'proxy-user = "%s:%s"\n' "$escaped_user" "$escaped_pass" | curl -sS -o /dev/null \
+      -K - \
       --socks5-hostname "${GATEWAY_EGRESS_HOST}:${port}" \
-      --proxy-user "${GATEWAY_SOCKS_USERNAME}:${GATEWAY_SOCKS_PASSWORD}" \
       --connect-timeout "$CURL_CONNECT_TIMEOUT" \
       --max-time "$CURL_MAX_TIME" \
       -w "platform=${label} http=%{http_code} connect=%{time_connect} tls=%{time_appconnect} ttfb=%{time_starttransfer} total=%{time_total}" \
@@ -585,9 +607,14 @@ check_blocked_probe() {
 
   local output code
   if [ -n "$GATEWAY_SOCKS_USERNAME" ] || [ -n "$GATEWAY_SOCKS_PASSWORD" ]; then
-    output="$(curl -sS -o /dev/null \
+    local escaped_user escaped_pass
+    escaped_user="${GATEWAY_SOCKS_USERNAME//\\/\\\\}"
+    escaped_user="${escaped_user//\"/\\\"}"
+    escaped_pass="${GATEWAY_SOCKS_PASSWORD//\\/\\\\}"
+    escaped_pass="${escaped_pass//\"/\\\"}"
+    output="$(printf 'proxy-user = "%s:%s"\n' "$escaped_user" "$escaped_pass" | curl -sS -o /dev/null \
+      -K - \
       --socks5-hostname "${GATEWAY_EGRESS_HOST}:${GATEWAY_NEGATIVE_PROBE_PORT}" \
-      --proxy-user "${GATEWAY_SOCKS_USERNAME}:${GATEWAY_SOCKS_PASSWORD}" \
       --connect-timeout "$CURL_CONNECT_TIMEOUT" \
       --max-time 10 \
       -w "http=%{http_code} connect=%{time_connect} total=%{time_total}" \

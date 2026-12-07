@@ -52,11 +52,11 @@ func NewSubJsonService(fragment string, noises string, mux string, rules string,
 			"redirect":       "",
 		}
 
-		if fragment != "" {
+		if fragment != "" && json.Valid([]byte(fragment)) {
 			defaultOutboundsSettings["fragment"] = json_util.RawMessage(fragment)
 		}
 
-		if noises != "" {
+		if noises != "" && json.Valid([]byte(noises)) {
 			defaultOutboundsSettings["noises"] = json_util.RawMessage(noises)
 		}
 
@@ -81,11 +81,16 @@ func NewSubJsonService(fragment string, noises string, mux string, rules string,
 		configJson["routing"] = routing
 	}
 
+	validatedMux := ""
+	if mux != "" && json.Valid([]byte(mux)) {
+		validatedMux = mux
+	}
+
 	return &SubJsonService{
 		configJson:       configJson,
 		defaultOutbounds: defaultOutbounds,
 		fragmentOrNoises: fragmentOrNoises,
-		mux:              mux,
+		mux:              validatedMux,
 		SubService:       subService,
 	}
 }
@@ -219,7 +224,7 @@ func (s *SubJsonService) getConfig(inbound *model.Inbound, client model.Client, 
 		externalProxies = []any{
 			map[string]any{
 				"forceTls": "same",
-				"dest":     host,
+				"dest":     resolveTargetAddress(inbound.Listen, host),
 				"port":     float64(inbound.Port),
 				"remark":   "",
 			},
@@ -247,6 +252,7 @@ func (s *SubJsonService) getConfig(inbound *model.Inbound, client model.Client, 
 			if newStream["security"] != "none" {
 				newStream["security"] = "none"
 				delete(newStream, "tlsSettings")
+				delete(newStream, "realitySettings")
 			}
 		}
 		if newStream["security"] == "tls" {
@@ -288,7 +294,11 @@ func (s *SubJsonService) getConfig(inbound *model.Inbound, client model.Client, 
 		case "trojan", "shadowsocks":
 			newOutbounds = append(newOutbounds, s.genServer(&workingInbound, streamSettings, client))
 		case "hysteria", "hysteria2":
-			newOutbounds = append(newOutbounds, s.genHy(&workingInbound, newStream, client))
+			outbound := s.genHy(&workingInbound, newStream, client)
+			if outbound == nil {
+				continue
+			}
+			newOutbounds = append(newOutbounds, outbound)
 		}
 
 		newOutbounds = append(newOutbounds, s.defaultOutbounds...)
@@ -308,9 +318,7 @@ func (s *SubJsonService) getConfig(inbound *model.Inbound, client model.Client, 
 func (s *SubJsonService) getProxyAccountConfigs(inbound *model.Inbound, account proxyAccount, host string) []json_util.RawMessage {
 	var newJsonArray []json_util.RawMessage
 	workingInbound := *inbound
-	if workingInbound.Listen == "" || workingInbound.Listen == "0.0.0.0" || workingInbound.Listen == "::" || workingInbound.Listen == "::0" {
-		workingInbound.Listen = host
-	}
+	workingInbound.Listen = resolveTargetAddress(workingInbound.Listen, host)
 
 	var newOutbounds []json_util.RawMessage
 	switch workingInbound.Protocol {

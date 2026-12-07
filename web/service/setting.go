@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -34,7 +35,22 @@ var xrayTemplateConfig string
 
 const defaultWebBasePath = "/super/"
 
-var settingsUpdateMu sync.Mutex
+var (
+	settingsUpdateMu sync.Mutex
+	settingsRevision atomic.Uint64
+)
+
+// SettingsRevision returns a monotonically increasing counter bumped whenever
+// any panel or Xray template setting is persisted.
+func SettingsRevision() uint64 {
+	return settingsRevision.Load()
+}
+
+// BumpSettingsRevision increments the settings revision counter so active
+// listeners (such as subServer) refresh cached configuration snapshots.
+func BumpSettingsRevision() {
+	settingsRevision.Add(1)
+}
 
 var defaultValueMap = map[string]string{
 	"xrayTemplateConfig":          xrayTemplateConfig,
@@ -85,6 +101,13 @@ var defaultValueMap = map[string]string{
 	"subJsonURI":                  "",
 	"subClashEnable":              "true",
 	"subClashFullTemplateEnable":  "false",
+	"subClashAiPolicyMode":        entity.ClashAIPolicyModeClaudeOnly,
+	"subClashAiGroupType":         entity.ClashAIGroupTypeSelect,
+	"subClashAiResidentialOnly":   "false",
+	"subClashAiBlockQuic":         "false",
+	"subClashDnsFollowAiGroup":    "true",
+	"subClashAiExtraRules":        "",
+	"subClashRuleProviderBase":    "",
 	"subClashPath":                "/clash/",
 	"subClashURI":                 "",
 	"subJsonFragment":             "",
@@ -123,25 +146,28 @@ var defaultValueMap = map[string]string{
 }
 
 var emptyValueFallbackKeys = map[string]struct{}{
-	"secret":           {},
-	"webPort":          {},
-	"sessionMaxAge":    {},
-	"pageSize":         {},
-	"expireDiff":       {},
-	"trafficDiff":      {},
-	"remarkModel":      {},
-	"timeLocation":     {},
-	"tgRunTime":        {},
-	"tgCpu":            {},
-	"tgLang":           {},
-	"subPort":          {},
-	"subUpdates":       {},
-	"datepicker":       {},
-	"ldapPort":         {},
-	"ldapUserFilter":   {},
-	"ldapUserAttr":     {},
-	"ldapSyncCron":     {},
-	"ldapTruthyValues": {},
+	"secret":                   {},
+	"webPort":                  {},
+	"sessionMaxAge":            {},
+	"pageSize":                 {},
+	"expireDiff":               {},
+	"trafficDiff":              {},
+	"remarkModel":              {},
+	"timeLocation":             {},
+	"tgRunTime":                {},
+	"tgCpu":                    {},
+	"tgLang":                   {},
+	"subPort":                  {},
+	"subUpdates":               {},
+	"datepicker":               {},
+	"subClashAiPolicyMode":     {},
+	"subClashAiGroupType":      {},
+	"subClashDnsFollowAiGroup": {},
+	"ldapPort":                 {},
+	"ldapUserFilter":           {},
+	"ldapUserAttr":             {},
+	"ldapSyncCron":             {},
+	"ldapTruthyValues":         {},
 }
 
 func defaultForEmptySetting(key string, value string) (string, bool) {
@@ -277,7 +303,11 @@ func (s *SettingService) getSetting(key string) (*model.Setting, error) {
 }
 
 func (s *SettingService) saveSetting(key string, value string) error {
-	return s.settings().Save(key, value)
+	if err := s.settings().Save(key, value); err != nil {
+		return err
+	}
+	BumpSettingsRevision()
+	return nil
 }
 
 func (s *SettingService) getString(key string) (string, error) {
@@ -655,6 +685,34 @@ func (s *SettingService) GetSubClashEnable() (bool, error) {
 
 func (s *SettingService) GetSubClashFullTemplateEnable() (bool, error) {
 	return s.getBool("subClashFullTemplateEnable")
+}
+
+func (s *SettingService) GetSubClashAiPolicyMode() (string, error) {
+	return s.getString("subClashAiPolicyMode")
+}
+
+func (s *SettingService) GetSubClashAiGroupType() (string, error) {
+	return s.getString("subClashAiGroupType")
+}
+
+func (s *SettingService) GetSubClashAiResidentialOnly() (bool, error) {
+	return s.getBool("subClashAiResidentialOnly")
+}
+
+func (s *SettingService) GetSubClashAiBlockQuic() (bool, error) {
+	return s.getBool("subClashAiBlockQuic")
+}
+
+func (s *SettingService) GetSubClashDnsFollowAiGroup() (bool, error) {
+	return s.getBool("subClashDnsFollowAiGroup")
+}
+
+func (s *SettingService) GetSubClashAiExtraRules() (string, error) {
+	return s.getString("subClashAiExtraRules")
+}
+
+func (s *SettingService) GetSubClashRuleProviderBase() (string, error) {
+	return s.getString("subClashRuleProviderBase")
 }
 
 func (s *SettingService) GetSubClashPath() (string, error) {

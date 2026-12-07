@@ -71,6 +71,7 @@ func (x *XrayAPI) Init(apiPort int) error {
 	if apiPort <= 0 || apiPort > math.MaxUint16 {
 		return fmt.Errorf("invalid Xray API port: %d", apiPort)
 	}
+	x.Close()
 
 	addr := fmt.Sprintf("127.0.0.1:%d", apiPort)
 	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
@@ -96,6 +97,7 @@ func (x *XrayAPI) Close() {
 		if err := x.grpcClient.Close(); err != nil {
 			logger.Warning("Failed to close Xray gRPC client:", err)
 		}
+		x.grpcClient = nil
 	}
 	x.HandlerServiceClient = nil
 	x.StatsServiceClient = nil
@@ -356,14 +358,15 @@ func processTraffic(matches []string, value int64, trafficMap map[string]*Traffi
 		return
 	}
 
-	traffic, ok := trafficMap[tag]
+	key := matches[1] + ":" + tag
+	traffic, ok := trafficMap[key]
 	if !ok {
 		traffic = &Traffic{
 			IsInbound:  isInbound,
 			IsOutbound: !isInbound,
 			Tag:        tag,
 		}
-		trafficMap[tag] = traffic
+		trafficMap[key] = traffic
 	}
 
 	if isDown {

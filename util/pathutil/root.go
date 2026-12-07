@@ -24,11 +24,7 @@ func RelativeUnder(rootDir, target string) (string, error) {
 		return "", err
 	}
 
-	absTarget := target
-	if !filepath.IsAbs(absTarget) {
-		absTarget = filepath.Join(absRoot, absTarget)
-	}
-	absTarget, err = filepath.Abs(absTarget)
+	absTarget, err := filepath.Abs(target)
 	if err != nil {
 		return "", err
 	}

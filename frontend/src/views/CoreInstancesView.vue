@@ -39,6 +39,7 @@
     <ACard class="work-panel" :bordered="false">
       <ATable
         :columns="columns"
+        :custom-row="customRow"
         :data-source="coreStore.instances"
         :loading="coreStore.loading"
         :pagination="false"
@@ -182,6 +183,14 @@ const columns: TableColumnsType<CoreInstance> = [
 
 const selectedInstance = computed(() => coreStore.selectedInstance || coreStore.instances[0]);
 const selectedInstanceJson = computed(() => JSON.stringify(selectedInstance.value, null, 2));
+
+function customRow(record: CoreInstance) {
+  return {
+    onClick: () => {
+      coreStore.selectInstance(record.id);
+    },
+  };
+}
 
 /** 根据内核类型返回稳定的标签颜色。 */
 function coreTypeColor(coreType: CoreType) {

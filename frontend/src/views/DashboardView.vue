@@ -204,7 +204,7 @@ import {
   Table as ATable,
   Tag as ATag,
 } from 'ant-design-vue';
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref } from 'vue';
 
 import {
   addCustomGeo,
@@ -402,8 +402,8 @@ const swapHint = computed(() => {
 });
 
 async function refreshDashboard() {
-  void serverStore.refreshStatus();
-  void serverStore.refreshPanelUpdate();
+  void serverStore.refreshStatus().catch(() => undefined);
+  void serverStore.refreshPanelUpdate().catch(() => undefined);
   await Promise.all([refreshInbounds(), refreshCustomGeo()]);
 }
 
@@ -443,6 +443,8 @@ async function handleUpdateGeofile(fileName?: string) {
   try {
     await updateGeofile(fileName);
     void message.success(fileName ? `${fileName} update started` : 'Geofile update started');
+  } catch {
+    // Error toast is emitted by the API client; prevent unhandled promise rejection.
   } finally {
     geoAction.value = '';
   }
@@ -478,6 +480,8 @@ async function handleSaveCustomGeo() {
     }
     customGeoModalOpen.value = false;
     await refreshCustomGeo();
+  } catch {
+    // Error toast is emitted by the API client; keep the modal open for correction.
   } finally {
     customGeoSaving.value = false;
   }
@@ -493,8 +497,12 @@ function handleDeleteCustomGeo(record: Partial<CustomGeoResource>) {
     content: 'This removes the custom geo resource from the panel configuration.',
     okButtonProps: { danger: true },
     onOk: async () => {
-      await deleteCustomGeo(id);
-      await refreshCustomGeo();
+      try {
+        await deleteCustomGeo(id);
+        await refreshCustomGeo();
+      } catch {
+        // Error toast is emitted by the API client.
+      }
     },
   });
 }
@@ -505,6 +513,8 @@ async function handleDownloadCustomGeo(id: number) {
     await downloadCustomGeo(id);
     void message.success('Custom geo update started');
     await refreshCustomGeo();
+  } catch {
+    // Error toast is emitted by the API client.
   } finally {
     customGeoActionId.value = undefined;
   }
@@ -516,6 +526,8 @@ async function handleUpdateAllCustomGeo() {
     await updateAllCustomGeo();
     void message.success('Custom geo resource updates started');
     await refreshCustomGeo();
+  } catch {
+    // Error toast is emitted by the API client.
   } finally {
     customGeoUpdatingAll.value = false;
   }
@@ -536,6 +548,10 @@ function formatCustomGeoTime(value: number): string {
 
 onMounted(() => {
   serverStore.connectRealtime();
-  void refreshDashboard();
+  void refreshDashboard().catch(() => undefined);
+});
+
+onUnmounted(() => {
+  serverStore.disconnectRealtime();
 });
 </script>

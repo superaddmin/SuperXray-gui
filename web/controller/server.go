@@ -34,8 +34,10 @@ type ServerController struct {
 	serverService  service.ServerService
 	settingService service.SettingService
 
+	statusMu   sync.RWMutex
 	lastStatus *service.Status
 
+	versionsMu          sync.Mutex
 	lastVersions        []string
 	lastGetVersionsTime int64 // unix seconds
 
@@ -81,12 +83,15 @@ func (a *ServerController) initRouter(g *gin.RouterGroup) {
 
 // refreshStatus updates the cached server status and collects CPU history.
 func (a *ServerController) refreshStatus() {
-	a.lastStatus = a.serverService.GetStatus(a.lastStatus)
+	a.statusMu.Lock()
+	nextStatus := a.serverService.GetStatus(a.lastStatus)
+	a.lastStatus = nextStatus
+	a.statusMu.Unlock()
 	// collect cpu history when status is fresh
-	if a.lastStatus != nil {
-		a.serverService.AppendCpuSample(time.Now(), a.lastStatus.Cpu)
+	if nextStatus != nil {
+		a.serverService.AppendCpuSample(time.Now(), nextStatus.Cpu)
 		// Broadcast status update via WebSocket
-		websocket.BroadcastStatus(a.lastStatus)
+		websocket.BroadcastStatus(nextStatus)
 	}
 }
 
@@ -104,7 +109,12 @@ func (a *ServerController) startTask() {
 }
 
 // status returns the current server status information.
-func (a *ServerController) status(c *gin.Context) { jsonObj(c, a.lastStatus, nil) }
+func (a *ServerController) status(c *gin.Context) {
+	a.statusMu.RLock()
+	status := a.lastStatus
+	a.statusMu.RUnlock()
+	jsonObj(c, status, nil)
+}
 
 // getCpuHistoryBucket retrieves aggregated CPU usage history based on the specified time bucket.
 func (a *ServerController) getCpuHistoryBucket(c *gin.Context) {
@@ -132,8 +142,11 @@ func (a *ServerController) getCpuHistoryBucket(c *gin.Context) {
 
 // getXrayVersion retrieves available Xray versions, with caching for 1 minute.
 func (a *ServerController) getXrayVersion(c *gin.Context) {
+	a.versionsMu.Lock()
+	defer a.versionsMu.Unlock()
+
 	now := time.Now().Unix()
-	if now-a.lastGetVersionsTime <= 60 { // 1 minute cache
+	if a.lastVersions != nil && now-a.lastGetVersionsTime <= 60 { // 1 minute cache
 		jsonObj(c, a.lastVersions, nil)
 		return
 	}
@@ -316,6 +329,8 @@ func (a *ServerController) getDb(c *gin.Context) {
 	}
 
 	// Set the headers for the response
+	c.Header("Cache-Control", "no-store")
+	c.Header("Pragma", "no-cache")
 	c.Header("Content-Type", "application/octet-stream")
 	c.Header("Content-Disposition", "attachment; filename="+filename)
 

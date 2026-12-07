@@ -174,3 +174,86 @@ func setTrafficTestProcess(t *testing.T, process *xray.Process) {
 		p = oldProcess
 	})
 }
+
+func TestDelDepletedClientsDeletesEmptyInboundAtomically(t *testing.T) {
+	setupInboundServiceTestDB(t)
+	setTrafficTestProcess(t, nil)
+	db := database.GetDB()
+	inbound := &model.Inbound{
+		UserId:         1,
+		Remark:         "depleted-empty",
+		Enable:         false,
+		TrafficReset:   "never",
+		Protocol:       model.VLESS,
+		Settings:       `{"clients":[{"id":"11111111-1111-1111-1111-111111111111","email":"gone@example.test","enable":true}]}`,
+		StreamSettings: `{}`,
+		Tag:            "depleted-empty",
+		Sniffing:       `{}`,
+	}
+	if err := db.Create(inbound).Error; err != nil {
+		t.Fatalf("create inbound: %v", err)
+	}
+	if err := db.Create(&xray.ClientTraffic{
+		InboundId: inbound.Id,
+		Email:     "gone@example.test",
+		Enable:    false,
+		Total:     100,
+		Up:        60,
+		Down:      60,
+	}).Error; err != nil {
+		t.Fatalf("create client traffic: %v", err)
+	}
+
+	if err := (&InboundService{}).DelDepletedClients(inbound.Id); err != nil {
+		t.Fatalf("DelDepletedClients() error = %v", err)
+	}
+
+	var count int64
+	if err := db.Model(&model.Inbound{}).Where("id = ?", inbound.Id).Count(&count).Error; err != nil {
+		t.Fatalf("count inbounds: %v", err)
+	}
+	if count != 0 {
+		t.Fatalf("inbound count = %d, want 0", count)
+	}
+}
+
+func TestAutoRenewDoesNotReactivateManuallyDisabledClient(t *testing.T) {
+	setupInboundServiceTestDB(t)
+	setTrafficTestProcess(t, nil)
+	db := database.GetDB()
+	inbound := &model.Inbound{
+		UserId:         1,
+		Remark:         "manual-disabled-renew",
+		Enable:         true,
+		TrafficReset:   "never",
+		Protocol:       model.VLESS,
+		Settings:       `{"clients":[{"id":"22222222-2222-2222-2222-222222222222","email":"disabled-renew@example.test","enable":false,"expiryTime":1000,"reset":1}]}`,
+		StreamSettings: `{}`,
+		Tag:            "manual-disabled-renew",
+		Sniffing:       `{}`,
+	}
+	if err := db.Create(inbound).Error; err != nil {
+		t.Fatalf("create inbound: %v", err)
+	}
+	if err := db.Create(&xray.ClientTraffic{
+		InboundId:  inbound.Id,
+		Email:      "disabled-renew@example.test",
+		Enable:     false,
+		ExpiryTime: 1000,
+		Reset:      1,
+	}).Error; err != nil {
+		t.Fatalf("create client traffic: %v", err)
+	}
+
+	if err, _ := (&InboundService{}).AddTraffic(nil, nil); err != nil {
+		t.Fatalf("AddTraffic() error = %v", err)
+	}
+
+	var traffic xray.ClientTraffic
+	if err := db.Where("email = ?", "disabled-renew@example.test").First(&traffic).Error; err != nil {
+		t.Fatalf("reload traffic: %v", err)
+	}
+	if traffic.Enable {
+		t.Fatal("autoRenewClientsTracked reactivated a manually disabled client")
+	}
+}

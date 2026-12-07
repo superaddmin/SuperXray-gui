@@ -22,7 +22,8 @@ func TestClashClaudeRulesPrecedeCustomAndProviderRoutes(t *testing.T) {
 					{"name": "node-a", "type": "http", "server": "node.example.com", "port": 443},
 					{"name": "node-b", "type": "socks5", "server": "203.0.113.2", "port": 443, "udp": true},
 				})
-				assertClashClaudePolicy(t, config, "CLAUDE", []string{"node-a", "node-b"})
+				// Tiering promotes UDP-capable node-b ahead of HTTP-only node-a by default.
+				assertClashClaudePolicy(t, config, "CLAUDE", []string{"node-b", "node-a"})
 				if got := slices.Contains(config.Rules, "DOMAIN-SUFFIX,example.com,DIRECT"); got != routing {
 					t.Fatalf("custom route present = %t, want %t", got, routing)
 				}

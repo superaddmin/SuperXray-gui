@@ -199,7 +199,8 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 	s.sub = NewSUBController(
 		g, LinksPath, JsonPath, ClashPath, subJsonEnable, subClashEnable, Encrypt, ShowInfo, RemarkModel, SubUpdates,
 		SubJsonFragment, SubJsonNoises, SubJsonMux, SubJsonRules, SubTitle, SubSupportUrl,
-		SubProfileUrl, SubAnnounce, SubEnableRouting, SubRoutingRules, SubClashFullTemplateEnable)
+		SubProfileUrl, SubAnnounce, SubEnableRouting, SubRoutingRules, SubClashFullTemplateEnable).
+		WithSettingService(&s.settingService)
 
 	return engine, nil
 }
@@ -254,10 +255,11 @@ func (s *Server) Start() (err error) {
 	if certFile != "" || keyFile != "" {
 		cert, err := tls.LoadX509KeyPair(certFile, keyFile)
 		if err == nil {
+			subDomain, _ := s.settingService.GetSubDomain()
 			c := &tls.Config{
 				Certificates: []tls.Certificate{cert},
 			}
-			listener = network.NewAutoHttpsListener(listener)
+			listener = network.NewAutoHttpsListenerWithDomain(listener, subDomain)
 			listener = tls.NewListener(listener, c)
 			logger.Info("Sub server running HTTPS on", listener.Addr())
 		} else {

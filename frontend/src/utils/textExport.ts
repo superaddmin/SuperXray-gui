@@ -1,7 +1,11 @@
 export async function copyText(text: string): Promise<void> {
   if (navigator.clipboard?.writeText) {
-    await navigator.clipboard.writeText(text);
-    return;
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch {
+      // Fall through to execCommand when clipboard permission or secure context blocks writeText.
+    }
   }
 
   const textarea = document.createElement('textarea');
@@ -31,5 +35,7 @@ export function downloadBlob(filename: string, blob: Blob) {
   anchor.href = url;
   anchor.download = filename;
   anchor.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => {
+    URL.revokeObjectURL(url);
+  }, 1000);
 }

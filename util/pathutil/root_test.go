@@ -42,3 +42,20 @@ func TestOpenFileUnderAllowsNestedFileInsideRoot(t *testing.T) {
 		t.Fatalf("expected %q, got %q", "ok", string(got))
 	}
 }
+
+func TestRelativeUnderResolvesRelativeRootAndTargetFromWorkingDir(t *testing.T) {
+	tmp := t.TempDir()
+	t.Chdir(tmp)
+
+	rel, err := RelativeUnder("bin", filepath.Join("bin", "config.json"))
+	if err != nil {
+		t.Fatalf("RelativeUnder returned error: %v", err)
+	}
+	if rel != "config.json" {
+		t.Fatalf("RelativeUnder = %q, want %q", rel, "config.json")
+	}
+
+	if _, err := RelativeUnder("bin", filepath.Join("other", "config.json")); err == nil {
+		t.Fatal("expected relative path outside root to be rejected")
+	}
+}

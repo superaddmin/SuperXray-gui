@@ -19,6 +19,10 @@ function LOGI() {
     echo -e "${green}[INF] $* ${plain}"
 }
 
+function LOGW() {
+    echo -e "${yellow}[WRN] $* ${plain}"
+}
+
 # Port helpers: detect listener and owning process (best effort)
 is_port_in_use() {
     local port="$1"
@@ -63,7 +67,8 @@ fi
 echo "系统发行版为：$release"
 
 os_version=""
-os_version=$(grep "^VERSION_ID" /etc/os-release | cut -d '=' -f2 | tr -d '"' | tr -d '.')
+os_version=$(grep "^VERSION_ID" /etc/os-release 2>/dev/null | cut -d '=' -f2 | tr -d '"' | cut -d '.' -f1)
+[[ "${os_version}" =~ ^[0-9]+$ ]] || os_version=0
 
 # Declare Variables
 xui_folder="${XUI_MAIN_FOLDER:=/usr/local/x-ui}"
@@ -1037,7 +1042,8 @@ ssl_cert_issue_main() {
             echo "现有域名："
             echo "$domains"
             read -rp "请输入要从列表中吊销证书的域名：" domain
-            if echo "$domains" | grep -qw "$domain"; then
+            domain="${domain// /}"
+            if [[ -n "$domain" ]] && printf '%s\n' "$domains" | grep -Fxq -- "$domain"; then
                 ~/.acme.sh/acme.sh --revoke -d "${domain}"
                 LOGI "已吊销域名 $domain 的证书"
             else
@@ -1055,7 +1061,8 @@ ssl_cert_issue_main() {
             echo "现有域名："
             echo "$domains"
             read -rp "请输入要从列表中续期 SSL 证书的域名：" domain
-            if echo "$domains" | grep -qw "$domain"; then
+            domain="${domain// /}"
+            if [[ -n "$domain" ]] && printf '%s\n' "$domains" | grep -Fxq -- "$domain"; then
                 ~/.acme.sh/acme.sh --renew -d "${domain}" --force
                 LOGI "已强制续期域名 $domain 的证书"
             else
@@ -1094,8 +1101,9 @@ ssl_cert_issue_main() {
             echo "可用域名："
             echo "$domains"
             read -rp "请选择一个域名来设置面板路径：" domain
+            domain="${domain// /}"
 
-            if echo "$domains" | grep -qw "$domain"; then
+            if [[ -n "$domain" ]] && printf '%s\n' "$domains" | grep -Fxq -- "$domain"; then
                 local webCertFile="/root/cert/${domain}/fullchain.pem"
                 local webKeyFile="/root/cert/${domain}/privkey.pem"
 
@@ -1401,9 +1409,10 @@ ssl_cert_issue() {
     fi
 
     # get the port number for the standalone server
-    local WebPort=80
+    local WebPort=""
     read -rp "请选择用于签发证书的端口（默认 80）：" WebPort
-    if [[ ${WebPort} -gt 65535 || ${WebPort} -lt 1 ]]; then
+    WebPort="${WebPort:-80}"
+    if ! [[ "${WebPort}" =~ ^[0-9]+$ ]] || ((WebPort < 1 || WebPort > 65535)); then
         LOGE "输入的端口 ${WebPort} 无效，将使用默认端口 80。"
         WebPort=80
     fi
@@ -1531,16 +1540,29 @@ ssl_cert_issue_CF() {
 
         CF_Domain=""
 
-        LOGD "请设置域名："
-        read -rp "请输入域名：" CF_Domain
+        while true; do
+            LOGD "请设置域名："
+            read -rp "请输入域名：" CF_Domain
+            CF_Domain="${CF_Domain// /}"
+            if [[ -z "$CF_Domain" ]] || ! is_domain "$CF_Domain"; then
+                LOGE "域名格式无效：${CF_Domain:-<空>}，请输入有效域名。"
+                continue
+            fi
+            break
+        done
         LOGD "当前域名：${CF_Domain}"
 
         # Set up Cloudflare API details
         CF_GlobalKey=""
         CF_AccountEmail=""
         LOGD "请设置 API Key："
-        read -rp "请输入 API Key：" CF_GlobalKey
-        LOGD "当前 API Key：${CF_GlobalKey}"
+        read -rsp "请输入 API Key：" CF_GlobalKey
+        echo ""
+        if [[ -z "$CF_GlobalKey" ]]; then
+            LOGE "API Key 不能为空，脚本退出..."
+            exit 1
+        fi
+        LOGD "API Key 已安全录入。"
 
         LOGD "请设置注册邮箱："
         read -rp "请输入邮箱：" CF_AccountEmail
@@ -1614,7 +1636,7 @@ ssl_cert_issue_CF() {
             exit 1
         else
             LOGI "证书已安装并启用自动续期，详情如下："
-            ls -lah "$certPath"/*
+            ls -lah "${certPath}/"
             chmod 600 "$certPath/privkey.pem"
             chmod 644 "$certPath/fullchain.pem"
         fi
@@ -1675,7 +1697,7 @@ run_speedtest() {
                 return 1
             else
                 echo "正在使用 $pkg_manager 安装 Speedtest..."
-                curl -s $speedtest_install_script | bash
+                run_downloaded_script "$speedtest_install_script" bash || return 1
                 $pkg_manager install -y speedtest
             fi
         fi
@@ -1916,12 +1938,14 @@ remove_iplimit() {
         before_show_menu
         ;;
     2)
-        rm -rf /etc/fail2ban
         if [[ $release == "alpine" ]]; then
-            rc-service fail2ban stop
+            rc-service fail2ban stop 2>/dev/null || true
         else
-            systemctl stop fail2ban
+            systemctl stop fail2ban 2>/dev/null || true
         fi
+        rm -f /etc/fail2ban/filter.d/3x-ipl.conf
+        rm -f /etc/fail2ban/action.d/3x-ipl.conf
+        rm -f /etc/fail2ban/jail.d/3x-ipl.conf
         case "${release}" in
         ubuntu | debian | armbian)
             apt-get remove -y fail2ban

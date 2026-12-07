@@ -104,15 +104,25 @@ export async function uploadForm<T>(
 
 export async function downloadFile(endpoint: string, options?: ApiRequestOptions): Promise<Blob> {
   const mergedOptions = { ...defaultOptions, ...options };
+  const normalizedEndpoint = normalizeEndpoint(endpoint);
   try {
     const response = await apiClient.request<Blob>({
       method: 'GET',
-      url: normalizeEndpoint(endpoint),
+      url: normalizedEndpoint,
       responseType: 'blob',
     });
+    const contentType = String(response.headers?.['content-type'] || '').toLowerCase();
+    if (contentType.includes('application/json')) {
+      const payload = JSON.parse(await response.data.text()) as Partial<LegacyResponse<unknown>>;
+      throw new ApiError(payload.msg || 'Download failed', {
+        status: response.status,
+        endpoint: normalizedEndpoint,
+        response: payload,
+      });
+    }
     return response.data;
   } catch (error) {
-    const apiError = toApiError(error, endpoint);
+    const apiError = toApiError(error, normalizedEndpoint);
     handleApiError(apiError, mergedOptions);
     throw apiError;
   }

@@ -230,3 +230,66 @@ func (r *fakeSettingRepository) DeleteAll() error {
 	r.settings = make(map[string]*model.Setting)
 	return nil
 }
+
+func TestSettingServiceClashAIPolicyValidationAndDefaults(t *testing.T) {
+	setupSettingServiceTestDB(t)
+	svc := &SettingService{}
+
+	if mode, err := svc.GetSubClashAiPolicyMode(); err != nil || mode != entity.ClashAIPolicyModeClaudeOnly {
+		t.Fatalf("default GetSubClashAiPolicyMode = (%q, %v), want %q", mode, err, entity.ClashAIPolicyModeClaudeOnly)
+	}
+	if gType, err := svc.GetSubClashAiGroupType(); err != nil || gType != entity.ClashAIGroupTypeSelect {
+		t.Fatalf("default GetSubClashAiGroupType = (%q, %v), want %q", gType, err, entity.ClashAIGroupTypeSelect)
+	}
+	if dnsFollow, err := svc.GetSubClashDnsFollowAiGroup(); err != nil || !dnsFollow {
+		t.Fatalf("default GetSubClashDnsFollowAiGroup = (%v, %v), want true", dnsFollow, err)
+	}
+
+	if _, err := entity.ValidateClashAIExtraRules("gemini:DOMAIN-SUFFIX,google.com"); err == nil {
+		t.Fatal("ValidateClashAIExtraRules accepted blocked shared root google.com")
+	}
+	if _, err := entity.ValidateClashAIExtraRules("claude:IP-CIDR,1.1.1.1/32"); err == nil {
+		t.Fatal("ValidateClashAIExtraRules accepted non-DOMAIN rule")
+	}
+	rules, err := entity.ValidateClashAIExtraRules("claude:DOMAIN-SUFFIX,poe.com\nopenai:DOMAIN,api.openai.com")
+	if err != nil || len(rules) != 2 {
+		t.Fatalf("ValidateClashAIExtraRules valid = (%#v, %v)", rules, err)
+	}
+
+	if _, err := entity.ValidateClashRuleProviderBase("http://insecure.example.com/"); err == nil {
+		t.Fatal("ValidateClashRuleProviderBase accepted non-https URL")
+	}
+	if _, err := entity.ValidateClashRuleProviderBase("https://user:pass@cdn.example.com/"); err == nil {
+		t.Fatal("ValidateClashRuleProviderBase accepted URL with credentials")
+	}
+	base, err := entity.ValidateClashRuleProviderBase("https://cdn.example.com/mihomo")
+	if err != nil || base != "https://cdn.example.com/mihomo/" {
+		t.Fatalf("ValidateClashRuleProviderBase valid = (%q, %v)", base, err)
+	}
+
+	beforeRev := SettingsRevision()
+	valid := validAllSettingForServiceTest()
+	valid.SubClashAiPolicyMode = entity.ClashAIPolicyModeSplit
+	valid.SubClashAiGroupType = entity.ClashAIGroupTypeFallback
+	valid.SubClashAiResidentialOnly = true
+	valid.SubClashAiBlockQuic = true
+	valid.SubClashDnsFollowAiGroup = false
+	valid.SubClashAiExtraRules = "claude:DOMAIN-SUFFIX,poe.com"
+	valid.SubClashRuleProviderBase = "https://cdn.example.com/mihomo"
+	if err := svc.UpdateAllSetting(valid); err != nil {
+		t.Fatalf("UpdateAllSetting valid AI policy failed: %v", err)
+	}
+	if SettingsRevision() <= beforeRev {
+		t.Fatalf("SettingsRevision did not increment after UpdateAllSetting")
+	}
+	gotBase, err := svc.GetSubClashRuleProviderBase()
+	if err != nil || gotBase != "https://cdn.example.com/mihomo/" {
+		t.Fatalf("persisted GetSubClashRuleProviderBase = (%q, %v)", gotBase, err)
+	}
+
+	invalid := validAllSettingForServiceTest()
+	invalid.SubClashAiPolicyMode = "invalid-mode"
+	if err := svc.UpdateAllSetting(invalid); err == nil {
+		t.Fatal("UpdateAllSetting accepted invalid SubClashAiPolicyMode")
+	}
+}

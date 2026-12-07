@@ -28,9 +28,9 @@ func (j *CheckCpuJob) Run() {
 		return
 	}
 
-	// get latest status of server
-	percent, err := cpu.Percent(1*time.Minute, false)
-	if err == nil && percent[0] > float64(threshold) {
+	// Sample over a short interval so we do not hold the DB read lease for 60 seconds.
+	percent, err := cpu.Percent(200*time.Millisecond, false)
+	if err == nil && len(percent) > 0 && percent[0] > float64(threshold) {
 		msg := j.tgbotService.I18nBot("tgbot.messages.cpuThreshold",
 			"Percent=="+strconv.FormatFloat(percent[0], 'f', 2, 64),
 			"Threshold=="+strconv.Itoa(threshold))

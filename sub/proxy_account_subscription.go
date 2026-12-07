@@ -109,7 +109,7 @@ func (s *SubService) genHTTPProxyLink(inbound *model.Inbound, account proxyAccou
 	if inbound.Protocol != model.HTTP {
 		return ""
 	}
-	link := fmt.Sprintf("http://%s%s:%d", proxyAccountUserinfo(account), s.resolveInboundAddress(inbound), inbound.Port)
+	link := fmt.Sprintf("http://%s%s", proxyAccountUserinfo(account), formatHostPort(s.resolveInboundAddress(inbound), inbound.Port))
 	return buildLinkWithParams(link, nil, s.genProxyAccountRemark(inbound, account, ""))
 }
 
@@ -117,7 +117,7 @@ func (s *SubService) genSocks5ProxyLink(inbound *model.Inbound, account proxyAcc
 	if inbound.Protocol != model.Mixed {
 		return ""
 	}
-	link := fmt.Sprintf("socks5://%s%s:%d", proxyAccountUserinfo(account), s.resolveInboundAddress(inbound), inbound.Port)
+	link := fmt.Sprintf("socks5://%s%s", proxyAccountUserinfo(account), formatHostPort(s.resolveInboundAddress(inbound), inbound.Port))
 	return buildLinkWithParams(link, nil, s.genProxyAccountRemark(inbound, account, ""))
 }
 

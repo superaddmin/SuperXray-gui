@@ -1294,11 +1294,7 @@
               />
             </AFormItem>
             <AFormItem label="Expiry Timestamp">
-              <AInputNumber
-                v-model:value="inboundClientEditor.expiryTime"
-                :min="0"
-                class="full-width"
-              />
+              <AInputNumber v-model:value="inboundClientEditor.expiryTime" class="full-width" />
             </AFormItem>
             <AFormItem label="IP Limit">
               <AInputNumber
@@ -1452,7 +1448,7 @@
             />
           </AFormItem>
           <AFormItem v-if="clientEditor.protocol !== 'wireguard'" label="Expiry Timestamp">
-            <AInputNumber v-model:value="clientEditor.expiryTime" :min="0" class="full-width" />
+            <AInputNumber v-model:value="clientEditor.expiryTime" class="full-width" />
           </AFormItem>
           <AFormItem v-if="clientEditor.protocol !== 'wireguard'" label="IP Limit">
             <AInputNumber v-model:value="clientEditor.limitIp" :min="0" class="full-width" />
@@ -1653,7 +1649,7 @@
             <AInputNumber v-model:value="bulkClientForm.totalGB" :min="0" class="full-width" />
           </AFormItem>
           <AFormItem label="Expiry Timestamp">
-            <AInputNumber v-model:value="bulkClientForm.expiryTime" :min="0" class="full-width" />
+            <AInputNumber v-model:value="bulkClientForm.expiryTime" class="full-width" />
           </AFormItem>
           <AFormItem label="IP Limit">
             <AInputNumber v-model:value="bulkClientForm.limitIp" :min="0" class="full-width" />
@@ -1939,6 +1935,7 @@ interface StreamEditorState {
   tlsServerName: string;
   tlsMinVersion: string;
   tlsMaxVersion: string;
+  tlsCipherSuites: string;
   tlsAlpn: string;
   tlsFingerprint: string;
   tlsCertificateFile: string;
@@ -2012,6 +2009,7 @@ interface ClientEditorState {
   totalGBEdited: boolean;
   expiryTime: number;
   enable: boolean;
+  tgId: number;
   subId: string;
   comment: string;
   reset: number;
@@ -3039,6 +3037,7 @@ function openEditClient(inbound: Inbound | null, record: ClientRow | Record<stri
     totalGBEdited: false,
     expiryTime: Number(row.traffic?.expiryTime ?? client.expiryTime ?? 0),
     enable: client.enable !== false,
+    tgId: Number(client.tgId || 0) || 0,
     subId: client.subId || randomToken(16),
     comment: client.comment || '',
     reset: Number(client.reset || 0),
@@ -3064,7 +3063,15 @@ async function submitClient() {
   }
 
   if (inbound.protocol === 'wireguard') {
-    await saveWireguardPeer(inbound, client);
+    const saved = await saveWireguardPeer(
+      inbound,
+      client,
+      clientModalMode.value,
+      clientEditor.originalClientId,
+    );
+    if (saved) {
+      clientModalOpen.value = false;
+    }
     return;
   }
 
@@ -3105,10 +3112,15 @@ async function toggleClient(
     return;
   }
   if (inbound.protocol === 'wireguard') {
-    await saveWireguardPeer(inbound, {
-      ...stripClientRow(row),
-      enable: enabled,
-    });
+    await saveWireguardPeer(
+      inbound,
+      {
+        ...stripClientRow(row),
+        enable: enabled,
+      },
+      'edit',
+      clientId,
+    );
     return;
   }
   busyClientKey.value = row.key;
@@ -3175,10 +3187,15 @@ async function runDeleteClient(inbound: Inbound, row: ClientRow) {
   }
 }
 
-async function saveWireguardPeer(inbound: Inbound, client: InboundClient) {
+async function saveWireguardPeer(
+  inbound: Inbound,
+  client: InboundClient,
+  mode: ClientModalMode = 'edit',
+  targetPrimaryId = '',
+): Promise<boolean> {
   const settings = parseInboundSettings(inbound);
   const peers = Array.isArray(settings.peers) ? [...settings.peers] : [];
-  const primaryId = clientEditor.originalClientId || getClientPrimaryId(inbound.protocol, client);
+  const primaryId = targetPrimaryId || getClientPrimaryId(inbound.protocol, client);
   const nextClient = {
     email: client.email,
     privateKey: client.privateKey,
@@ -3190,14 +3207,13 @@ async function saveWireguardPeer(inbound: Inbound, client: InboundClient) {
     subId: client.subId || randomToken(16),
   };
   const index = peers.findIndex((peer) => getClientPrimaryId('wireguard', peer) === primaryId);
-  if (clientModalMode.value === 'edit' && index >= 0) {
+  if (mode === 'edit' && index >= 0) {
     peers[index] = nextClient;
   } else {
     peers.push(nextClient);
   }
   settings.peers = peers;
-  await saveInboundSettings(inbound, settings, 'WireGuard peer saved');
-  clientModalOpen.value = false;
+  return saveInboundSettings(inbound, settings, 'WireGuard peer saved');
 }
 
 async function deleteWireguardPeer(inbound: Inbound, publicKey: string) {
@@ -3270,7 +3286,11 @@ async function runDeleteSelectedClients(inbound: Inbound) {
   }
 }
 
-async function saveInboundSettings(inbound: Inbound, settings: object, successText: string) {
+async function saveInboundSettings(
+  inbound: Inbound,
+  settings: object,
+  successText: string,
+): Promise<boolean> {
   busyClient.value = true;
   error.value = '';
   try {
@@ -3284,8 +3304,10 @@ async function saveInboundSettings(inbound: Inbound, settings: object, successTe
     );
     void message.success(successText);
     await refreshInbounds();
+    return true;
   } catch (caught) {
     error.value = caught instanceof Error ? caught.message : 'Failed to save inbound settings';
+    return false;
   } finally {
     busyClient.value = false;
   }
@@ -3654,7 +3676,7 @@ async function submitBulkAddClients() {
     security: 'auto',
     shadowsocksMethod: inbound.protocol === 'shadowsocks' ? getShadowsocksMethod(inbound) : '',
     limitIp: bulkClientForm.limitIp,
-    totalGB: bulkClientForm.totalGB,
+    totalGB: resolveTotalBytes(null, bulkClientForm.totalGB, true),
     expiryTime: bulkClientForm.expiryTime,
     reset: bulkClientForm.reset,
   });
@@ -3838,6 +3860,7 @@ function createStreamEditor(): StreamEditorState {
     tlsServerName: '',
     tlsMinVersion: '1.2',
     tlsMaxVersion: '1.3',
+    tlsCipherSuites: '',
     tlsAlpn: 'h2,http/1.1',
     tlsFingerprint: 'chrome',
     tlsCertificateFile: '',
@@ -3970,6 +3993,7 @@ function syncInboundClientEditorFromSettings() {
     totalGBEdited: false,
     expiryTime: Number(client.expiryTime || 0),
     enable: client.enable !== false,
+    tgId: Number(client.tgId || 0) || 0,
     subId: stringField(client.subId) || fallback.subId,
     comment: stringField(client.comment),
     reset: Number(client.reset || 0),
@@ -3978,8 +4002,12 @@ function syncInboundClientEditorFromSettings() {
 
 function applyInboundClientEditorToSettings() {
   const clients = protectedInboundClients.value;
-  const existingClient = objectField(clients[0]);
   const client = buildClientPayloadFromEditor(inboundClientEditor);
+  if (clients.length === 0 && !client.email) {
+    protectedInboundClients.value = [];
+    return;
+  }
+  const existingClient = objectField(clients[0]);
   protectedInboundClients.value = [{ ...existingClient, ...client }, ...clients.slice(1)];
 }
 
@@ -4064,6 +4092,7 @@ function syncStreamEditorFromSettings() {
     tlsServerName: stringField(tlsSettings.serverName),
     tlsMinVersion: stringField(tlsSettings.minVersion) || '1.2',
     tlsMaxVersion: stringField(tlsSettings.maxVersion) || '1.3',
+    tlsCipherSuites: stringField(tlsSettings.cipherSuites),
     tlsAlpn:
       arrayField(tlsSettings.alpn).join(',') || defaultTlsAlpnForProtocol(inboundEditor.protocol),
     tlsFingerprint:
@@ -4396,7 +4425,7 @@ function buildTlsSettings(existingTlsSettings: Record<string, unknown>): Record<
     serverName: streamEditor.tlsServerName,
     minVersion: streamEditor.tlsMinVersion || '1.2',
     maxVersion: streamEditor.tlsMaxVersion || '1.3',
-    cipherSuites: '',
+    cipherSuites: streamEditor.tlsCipherSuites,
     rejectUnknownSni: streamEditor.tlsRejectUnknownSni,
     disableSystemRoot: streamEditor.tlsDisableSystemRoot,
     enableSessionResumption: streamEditor.tlsEnableSessionResumption,
@@ -4521,6 +4550,7 @@ function createClientEditor(
     totalGBEdited: false,
     expiryTime: 0,
     enable: true,
+    tgId: 0,
     subId: wireguardPeer?.subId || randomToken(16),
     comment: '',
     reset: 0,
@@ -4536,9 +4566,9 @@ function buildClientPayloadFromEditor(editor: ClientEditorState): InboundClient 
     email: editor.email.trim(),
     limitIp: Math.max(0, Number(editor.limitIp || 0)),
     totalGB: resolveTotalBytes(editor.originalTotalBytes, editor.totalGB, editor.totalGBEdited),
-    expiryTime: Math.max(0, Number(editor.expiryTime || 0)),
+    expiryTime: Number(editor.expiryTime || 0),
     enable: editor.enable,
-    tgId: 0,
+    tgId: editor.tgId ?? 0,
     subId: editor.subId.trim() || randomToken(16),
     comment: editor.comment.trim(),
     reset: Math.max(0, Number(editor.reset || 0)),
@@ -5175,6 +5205,7 @@ async function loadQrious(): Promise<QriousConstructor> {
     return qriousLoader;
   }
 
+  let injectedScript: HTMLScriptElement | null = null;
   qriousLoader = new Promise<QriousConstructor>((resolve, reject) => {
     const existing = (window as Window & { QRious?: QriousConstructor }).QRious;
     if (existing) {
@@ -5184,6 +5215,7 @@ async function loadQrious(): Promise<QriousConstructor> {
 
     const runtime = getRuntimeConfig();
     const script = document.createElement('script');
+    injectedScript = script;
     script.src = `${runtime.uiBasePath}assets/qrcode/qrious2.min.js?${runtime.version}`;
     script.async = true;
     script.onload = () => {
@@ -5196,6 +5228,10 @@ async function loadQrious(): Promise<QriousConstructor> {
     };
     script.onerror = () => reject(new Error('Failed to load QRious script'));
     document.head.appendChild(script);
+  }).catch((caught) => {
+    qriousLoader = null;
+    injectedScript?.remove();
+    throw caught;
   });
 
   return qriousLoader;
@@ -5239,18 +5275,30 @@ function randomUuid(): string {
   if (crypto.randomUUID) {
     return crypto.randomUUID();
   }
-  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (token) => {
-    const value = Math.floor(Math.random() * 16);
-    const digit = token === 'x' ? value : (value & 0x3) | 0x8;
-    return digit.toString(16);
-  });
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 function randomToken(length: number): string {
   const alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  const max = Math.floor(256 / alphabet.length) * alphabet.length;
   let token = '';
-  for (let index = 0; index < length; index += 1) {
-    token += alphabet[Math.floor(Math.random() * alphabet.length)];
+  while (token.length < length) {
+    const pool = new Uint8Array(Math.max(16, (length - token.length) * 2));
+    crypto.getRandomValues(pool);
+    for (const byte of pool) {
+      if (byte >= max) {
+        continue;
+      }
+      token += alphabet[byte % alphabet.length];
+      if (token.length === length) {
+        break;
+      }
+    }
   }
   return token;
 }

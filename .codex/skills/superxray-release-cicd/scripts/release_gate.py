@@ -20,10 +20,19 @@ TAG_SEMVER = re.compile(r"^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$")
 SECRET_PATTERNS = [
     re.compile(r"AKIA[0-9A-Z]{16}"),
     re.compile(r"ghp_[A-Za-z0-9_]{30,}"),
+    re.compile(r"github_pat_[A-Za-z0-9_]{20,}"),
     re.compile(r"sk-[A-Za-z0-9]{20,}"),
     re.compile(r"-----BEGIN (?:RSA|DSA|EC|OPENSSH) PRIVATE KEY-----"),
 ]
-SHELL_SCRIPTS = ["install.sh", "x-ui.sh", "update.sh", "DockerEntrypoint.sh", "DockerInit.sh"]
+SHELL_SCRIPTS = [
+    "install.sh",
+    "x-ui.sh",
+    "update.sh",
+    "DockerEntrypoint.sh",
+    "DockerInit.sh",
+    "scripts/gateway-egress-validate.sh",
+    "tests/ops-scripts.sh",
+]
 
 
 def version_reference_pattern(version: str) -> str:
@@ -261,6 +270,7 @@ class Gate:
     def check_openapi_generated_metadata(self) -> None:
         source = self.root / "docs" / "openapi" / "panel-api.yaml"
         committed = self.root / "frontend" / "public" / "openapi.json"
+        embedded = self.root / "web" / "ui" / "openapi.json"
         tool = self.root / "tools" / "openapiexport" / "main.go"
         for path in (source, committed, tool):
             if not path.exists():
@@ -289,6 +299,13 @@ class Gate:
                 "frontend/public/openapi.json is stale; run "
                 "`cd frontend; npm run gen:openapi` and commit the generated file"
             )
+        if embedded.exists():
+            embedded_doc = json.loads(embedded.read_text(encoding="utf-8"))
+            if embedded_doc != generated_doc:
+                raise RuntimeError(
+                    "web/ui/openapi.json is stale; run "
+                    "`cd frontend; npm run build` and update web/ui"
+                )
 
     def check_workflows(self) -> None:
         release = self._read(".github/workflows/release.yml")
@@ -352,7 +369,7 @@ class Gate:
             raise RuntimeError("test-arm64.yml must verify arm64 under QEMU")
         if "gcc-aarch64-linux-gnu" not in arm64:
             raise RuntimeError("test-arm64.yml must cross-compile arm64 with gcc-aarch64-linux-gnu")
-        if "golang:1.26-alpine" in arm64:
+        if re.search(r"golang:\d+\.\d+(?:\.\d+)?-alpine", arm64):
             raise RuntimeError("test-arm64.yml must not compile Go inside the emulated arm64 container")
         if "github/codeql-action/analyze" not in codeql:
             raise RuntimeError("codeql.yml must run CodeQL analysis")
@@ -407,8 +424,22 @@ class Gate:
         )
         self.command(["actionlint"])
 
+    def project_go_packages(self) -> list[str]:
+        output = self.command(["go", "list", "./..."], capture=True)
+        packages = [pkg for pkg in output.splitlines() if pkg and "/node_modules/" not in pkg]
+        if not packages:
+            raise RuntimeError("go list returned no project packages")
+        return packages
+
+    def project_go_files(self) -> list[str]:
+        output = self.command(["git", "ls-files", "*.go"], capture=True)
+        return [line for line in output.splitlines() if line]
+
     def check_go_format(self) -> None:
-        output = self.command(["gofmt", "-l", "."], capture=True)
+        files = self.project_go_files()
+        if not files:
+            return
+        output = self.command(["gofmt", "-l", *files], capture=True)
         if output.strip():
             raise RuntimeError(f"unformatted Go files:\n{output}")
 
@@ -430,31 +461,34 @@ class Gate:
             tomllib.loads(path.read_text(encoding="utf-8"))
 
     def check_go_vet(self) -> None:
-        self.command(["go", "vet", "./..."])
+        self.command(["go", "vet", *self.project_go_packages()])
 
     def check_staticcheck(self) -> None:
-        self.ensure_tool("staticcheck")
-        self.command(["staticcheck", "./..."])
+        self.ensure_tool(
+            "staticcheck",
+            ["go", "install", "honnef.co/go/tools/cmd/staticcheck@latest"],
+        )
+        self.command(["staticcheck", *self.project_go_packages()])
 
     def check_tests(self) -> None:
-        self.command(["go", "test", "./..."])
+        self.command(["go", "test", *self.project_go_packages()])
 
     def check_race_tests(self) -> None:
-        self.command(["go", "test", "-race", "./..."])
+        self.command(["go", "test", "-race", *self.project_go_packages()])
 
     def check_govulncheck(self) -> None:
         self.ensure_tool(
             "govulncheck",
             ["go", "install", "golang.org/x/vuln/cmd/govulncheck@latest"],
         )
-        self.command(["govulncheck", "./..."])
+        self.command(["govulncheck", *self.project_go_packages()])
 
     def check_gosec(self) -> None:
         self.ensure_tool(
             "gosec",
             ["go", "install", "github.com/securego/gosec/v2/cmd/gosec@latest"],
         )
-        self.command(["gosec", "-quiet", "./..."])
+        self.command(["gosec", "-quiet", *self.project_go_packages()])
 
     def check_binary_version(self) -> None:
         version = self.version()
@@ -486,15 +520,26 @@ class Gate:
             ".json",
             ".env",
             ".example",
+            ".ps1",
         }
         excluded_dirs = {".git", "dist", "log", "node_modules"}
+        raw_paths = self.command(
+            ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+            capture=True,
+        )
         findings: list[str] = []
-        for path in self.root.rglob("*"):
+        for rel_name in raw_paths.split("\0"):
+            if not rel_name:
+                continue
+            path = self.root / rel_name
             if not path.is_file():
                 continue
             if any(part in excluded_dirs for part in path.relative_to(self.root).parts):
                 continue
-            if path.name == "SuperXray-gui" or path.suffix.lower() not in include_suffixes:
+            is_dotenv = path.name.startswith(".env") and not path.name.endswith(".example")
+            if path.name == "SuperXray-gui" or (
+                not is_dotenv and path.suffix.lower() not in include_suffixes
+            ):
                 continue
             try:
                 text = path.read_text(encoding="utf-8")

@@ -3,12 +3,14 @@ package global
 
 import (
 	"context"
+	"sync"
 	_ "unsafe"
 
 	"github.com/robfig/cron/v3"
 )
 
 var (
+	serverMu  sync.RWMutex
 	webServer WebServer
 	subServer SubServer
 )
@@ -27,20 +29,30 @@ type SubServer interface {
 
 // SetWebServer sets the global web server instance.
 func SetWebServer(s WebServer) {
+	serverMu.Lock()
 	webServer = s
+	serverMu.Unlock()
 }
 
 // GetWebServer returns the global web server instance.
 func GetWebServer() WebServer {
-	return webServer
+	serverMu.RLock()
+	s := webServer
+	serverMu.RUnlock()
+	return s
 }
 
 // SetSubServer sets the global subscription server instance.
 func SetSubServer(s SubServer) {
+	serverMu.Lock()
 	subServer = s
+	serverMu.Unlock()
 }
 
 // GetSubServer returns the global subscription server instance.
 func GetSubServer() SubServer {
-	return subServer
+	serverMu.RLock()
+	s := subServer
+	serverMu.RUnlock()
+	return s
 }

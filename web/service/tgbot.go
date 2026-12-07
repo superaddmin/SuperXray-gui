@@ -322,12 +322,16 @@ func (t *Tgbot) Start(i18nFS embed.FS) error {
 	// loop is stopped before creating a new bot / receiver.
 	StopBot()
 
+	tgBotMutex.Lock()
 	// Initialize hash storage to store callback queries
 	hashStorage = global.NewHashStorage(20 * time.Minute)
 
 	// Initialize worker pool for concurrent message processing (max 10 concurrent handlers)
 	messageWorkerPool = make(chan struct{}, 10)
 
+	if optimizedHTTPClient != nil {
+		optimizedHTTPClient.CloseIdleConnections()
+	}
 	// Initialize optimized HTTP client with connection pooling
 	optimizedHTTPClient = &http.Client{
 		Timeout: 15 * time.Second,
@@ -338,6 +342,7 @@ func (t *Tgbot) Start(i18nFS embed.FS) error {
 			DisableKeepAlives:   false,
 		},
 	}
+	tgBotMutex.Unlock()
 
 	t.SetHostname()
 
@@ -358,8 +363,12 @@ func (t *Tgbot) Start(i18nFS embed.FS) error {
 	parsedAdminIds := make([]int64, 0)
 	// Parse admin IDs from comma-separated string
 	if tgBotID != "" {
-		for _, adminID := range strings.Split(tgBotID, ",") {
-			id, err := strconv.ParseInt(adminID, 10, 64)
+		for _, rawID := range strings.Split(tgBotID, ",") {
+			trimmedID := strings.TrimSpace(rawID)
+			if trimmedID == "" {
+				continue
+			}
+			id, err := strconv.ParseInt(trimmedID, 10, 64)
 			if err != nil {
 				logger.Warning("Failed to parse admin ID from Telegram bot chat ID:", err)
 				return err
@@ -384,13 +393,17 @@ func (t *Tgbot) Start(i18nFS embed.FS) error {
 	}
 
 	// Create new Telegram bot instance
-	bot, err = t.NewBot(tgBotToken, tgBotProxy, tgBotAPIServer)
+	newBot, err := t.NewBot(tgBotToken, tgBotProxy, tgBotAPIServer)
 	if err != nil {
 		logger.Error("Failed to initialize Telegram bot API:", err)
 		return err
 	}
 
-	t.trySetBotCommands(bot)
+	tgBotMutex.Lock()
+	bot = newBot
+	tgBotMutex.Unlock()
+
+	t.trySetBotCommands(newBot)
 
 	// Start receiving Telegram bot messages
 	tgBotMutex.Lock()
@@ -411,7 +424,9 @@ func (t *Tgbot) trySetBotCommands(bot *telego.Bot) {
 		}
 	}()
 
-	err := bot.SetMyCommands(context.Background(), &telego.SetMyCommandsParams{
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	err := bot.SetMyCommands(ctx, &telego.SetMyCommandsParams{
 		Commands: []telego.BotCommand{
 			{Command: "start", Description: t.I18nBot("tgbot.commands.startDesc")},
 			{Command: "help", Description: t.I18nBot("tgbot.commands.helpDesc")},
@@ -566,14 +581,17 @@ func (t *Tgbot) encodeQuery(query string) string {
 
 // decodeQuery decodes a hashed query string back to its original form.
 func (t *Tgbot) decodeQuery(query string) (string, error) {
-	if !hashStorage.IsHash(query) {
-		return query, nil
-	}
-	if hashStorage == nil {
+	tgBotMutex.Lock()
+	hs := hashStorage
+	tgBotMutex.Unlock()
+	if hs == nil {
 		return "", common.NewError("hash storage is unavailable")
 	}
+	if !hs.IsHash(query) {
+		return query, nil
+	}
 
-	decoded, exists := hashStorage.GetValue(query)
+	decoded, exists := hs.GetValue(query)
 	if !exists {
 		return "", common.NewError("hash not found in storage!")
 	}
@@ -641,7 +659,14 @@ func (t *Tgbot) OnReceive() {
 				return nil
 			}
 			// Use goroutine with worker pool for concurrent command processing
+			botWG.Add(1)
 			go func() {
+				defer botWG.Done()
+				defer func() {
+					if r := recover(); r != nil {
+						logger.Warning("tgbot command worker panic recovered:", r)
+					}
+				}()
 				messageWorkerPool <- struct{}{}        // Acquire worker
 				defer func() { <-messageWorkerPool }() // Release worker
 				release := database.AcquireReadLease()
@@ -658,8 +683,18 @@ func (t *Tgbot) OnReceive() {
 		}, th.AnyCommand())
 
 		h.HandleCallbackQuery(func(ctx *th.Context, query telego.CallbackQuery) error {
+			if query.Message == nil {
+				return nil
+			}
 			// Use goroutine with worker pool for concurrent callback processing
+			botWG.Add(1)
 			go func() {
+				defer botWG.Done()
+				defer func() {
+					if r := recover(); r != nil {
+						logger.Warning("tgbot callback worker panic recovered:", r)
+					}
+				}()
 				messageWorkerPool <- struct{}{}        // Acquire worker
 				defer func() { <-messageWorkerPool }() // Release worker
 				release := database.AcquireReadLease()
@@ -694,7 +729,11 @@ func (t *Tgbot) OnReceive() {
 					if client_Id == strings.TrimSpace(message.Text) {
 						t.SendMsgToTgbotDeleteAfter(message.Chat.ID, t.I18nBot("tgbot.messages.using_default_value"), 3, tu.ReplyKeyboardRemove())
 						deleteUserState(message.Chat.ID)
-						inbound, _ := t.inboundService.GetInbound(receiver_inbound_ID)
+						inbound, err := t.inboundService.GetInbound(receiver_inbound_ID)
+						if err != nil || inbound == nil {
+							t.SendMsgToTgbot(message.Chat.ID, t.I18nBot("tgbot.answers.getInboundsFailed"), tu.ReplyKeyboardRemove())
+							return nil
+						}
 						message_text, _ := t.BuildInboundClientDataMessage(inbound.Remark, inbound.Protocol)
 						t.addClient(message.Chat.ID, message_text)
 						return nil
@@ -714,7 +753,11 @@ func (t *Tgbot) OnReceive() {
 					} else {
 						t.SendMsgToTgbotDeleteAfter(message.Chat.ID, t.I18nBot("tgbot.messages.received_id"), 3, tu.ReplyKeyboardRemove())
 						deleteUserState(message.Chat.ID)
-						inbound, _ := t.inboundService.GetInbound(receiver_inbound_ID)
+						inbound, err := t.inboundService.GetInbound(receiver_inbound_ID)
+						if err != nil || inbound == nil {
+							t.SendMsgToTgbot(message.Chat.ID, t.I18nBot("tgbot.answers.getInboundsFailed"), tu.ReplyKeyboardRemove())
+							return nil
+						}
 						message_text, _ := t.BuildInboundClientDataMessage(inbound.Remark, inbound.Protocol)
 						t.addClient(message.Chat.ID, message_text)
 					}
@@ -739,7 +782,11 @@ func (t *Tgbot) OnReceive() {
 					} else {
 						t.SendMsgToTgbotDeleteAfter(message.Chat.ID, t.I18nBot("tgbot.messages.received_password"), 3, tu.ReplyKeyboardRemove())
 						deleteUserState(message.Chat.ID)
-						inbound, _ := t.inboundService.GetInbound(receiver_inbound_ID)
+						inbound, err := t.inboundService.GetInbound(receiver_inbound_ID)
+						if err != nil || inbound == nil {
+							t.SendMsgToTgbot(message.Chat.ID, t.I18nBot("tgbot.answers.getInboundsFailed"), tu.ReplyKeyboardRemove())
+							return nil
+						}
 						message_text, _ := t.BuildInboundClientDataMessage(inbound.Remark, inbound.Protocol)
 						t.addClient(message.Chat.ID, message_text)
 					}
@@ -764,7 +811,11 @@ func (t *Tgbot) OnReceive() {
 					} else {
 						t.SendMsgToTgbotDeleteAfter(message.Chat.ID, t.I18nBot("tgbot.messages.received_password"), 3, tu.ReplyKeyboardRemove())
 						deleteUserState(message.Chat.ID)
-						inbound, _ := t.inboundService.GetInbound(receiver_inbound_ID)
+						inbound, err := t.inboundService.GetInbound(receiver_inbound_ID)
+						if err != nil || inbound == nil {
+							t.SendMsgToTgbot(message.Chat.ID, t.I18nBot("tgbot.answers.getInboundsFailed"), tu.ReplyKeyboardRemove())
+							return nil
+						}
 						message_text, _ := t.BuildInboundClientDataMessage(inbound.Remark, inbound.Protocol)
 						t.addClient(message.Chat.ID, message_text)
 					}
@@ -789,7 +840,11 @@ func (t *Tgbot) OnReceive() {
 					} else {
 						t.SendMsgToTgbotDeleteAfter(message.Chat.ID, t.I18nBot("tgbot.messages.received_email"), 3, tu.ReplyKeyboardRemove())
 						deleteUserState(message.Chat.ID)
-						inbound, _ := t.inboundService.GetInbound(receiver_inbound_ID)
+						inbound, err := t.inboundService.GetInbound(receiver_inbound_ID)
+						if err != nil || inbound == nil {
+							t.SendMsgToTgbot(message.Chat.ID, t.I18nBot("tgbot.answers.getInboundsFailed"), tu.ReplyKeyboardRemove())
+							return nil
+						}
 						message_text, _ := t.BuildInboundClientDataMessage(inbound.Remark, inbound.Protocol)
 						t.addClient(message.Chat.ID, message_text)
 					}
@@ -803,7 +858,11 @@ func (t *Tgbot) OnReceive() {
 					client_Comment = strings.TrimSpace(message.Text)
 					t.SendMsgToTgbotDeleteAfter(message.Chat.ID, t.I18nBot("tgbot.messages.received_comment"), 3, tu.ReplyKeyboardRemove())
 					deleteUserState(message.Chat.ID)
-					inbound, _ := t.inboundService.GetInbound(receiver_inbound_ID)
+					inbound, err := t.inboundService.GetInbound(receiver_inbound_ID)
+					if err != nil || inbound == nil {
+						t.SendMsgToTgbot(message.Chat.ID, t.I18nBot("tgbot.answers.getInboundsFailed"), tu.ReplyKeyboardRemove())
+						return nil
+					}
 					message_text, _ := t.BuildInboundClientDataMessage(inbound.Remark, inbound.Protocol)
 					t.addClient(message.Chat.ID, message_text)
 				}
@@ -1003,8 +1062,12 @@ func (t *Tgbot) answerCallback(callbackQuery *telego.CallbackQuery, isAdmin bool
 					t.sendCallbackAnswerTgBot(callbackQuery.ID, err.Error())
 					return
 				}
-				inbound, _ := t.inboundService.GetInbound(inboundIdInt)
-				t.SendMsgToTgbot(chatId, t.I18nBot("tgbot.answers.chooseClient", "Inbound=="+inbound.Remark), clientsKB)
+				inbound, err := t.inboundService.GetInbound(inboundIdInt)
+				if err != nil || inbound == nil {
+					t.sendCallbackAnswerTgBot(callbackQuery.ID, t.I18nBot("tgbot.answers.getInboundsFailed"))
+					return
+				}
+				t.SendMsgToTgbot(chatId, t.I18nBot("tgbot.answers.chooseClient", "Inbound=="+html.EscapeString(inbound.Remark)), clientsKB)
 			case "get_clients_for_individual":
 				inboundId := dataArray[1]
 				inboundIdInt, err := strconv.Atoi(inboundId)
@@ -1017,8 +1080,12 @@ func (t *Tgbot) answerCallback(callbackQuery *telego.CallbackQuery, isAdmin bool
 					t.sendCallbackAnswerTgBot(callbackQuery.ID, err.Error())
 					return
 				}
-				inbound, _ := t.inboundService.GetInbound(inboundIdInt)
-				t.SendMsgToTgbot(chatId, t.I18nBot("tgbot.answers.chooseClient", "Inbound=="+inbound.Remark), clientsKB)
+				inbound, err := t.inboundService.GetInbound(inboundIdInt)
+				if err != nil || inbound == nil {
+					t.sendCallbackAnswerTgBot(callbackQuery.ID, t.I18nBot("tgbot.answers.getInboundsFailed"))
+					return
+				}
+				t.SendMsgToTgbot(chatId, t.I18nBot("tgbot.answers.chooseClient", "Inbound=="+html.EscapeString(inbound.Remark)), clientsKB)
 			case "get_clients_for_qr":
 				inboundId := dataArray[1]
 				inboundIdInt, err := strconv.Atoi(inboundId)
@@ -1031,8 +1098,12 @@ func (t *Tgbot) answerCallback(callbackQuery *telego.CallbackQuery, isAdmin bool
 					t.sendCallbackAnswerTgBot(callbackQuery.ID, err.Error())
 					return
 				}
-				inbound, _ := t.inboundService.GetInbound(inboundIdInt)
-				t.SendMsgToTgbot(chatId, t.I18nBot("tgbot.answers.chooseClient", "Inbound=="+inbound.Remark), clientsKB)
+				inbound, err := t.inboundService.GetInbound(inboundIdInt)
+				if err != nil || inbound == nil {
+					t.sendCallbackAnswerTgBot(callbackQuery.ID, t.I18nBot("tgbot.answers.getInboundsFailed"))
+					return
+				}
+				t.SendMsgToTgbot(chatId, t.I18nBot("tgbot.answers.chooseClient", "Inbound=="+html.EscapeString(inbound.Remark)), clientsKB)
 			case "client_sub_links":
 				t.sendClientSubLinks(chatId, email)
 				return
@@ -1074,8 +1145,11 @@ func (t *Tgbot) answerCallback(callbackQuery *telego.CallbackQuery, isAdmin bool
 				)
 				t.editMessageCallbackTgBot(chatId, callbackQuery.Message.GetMessageID(), inlineKeyboard)
 			case "reset_traffic_c":
-				err := t.inboundService.ResetClientTrafficByEmail(email)
+				needRestart, err := t.inboundService.ResetClientTraffic(0, email)
 				if err == nil {
+					if needRestart {
+						t.xrayService.SetToNeedRestart()
+					}
 					t.sendCallbackAnswerTgBot(callbackQuery.ID, t.I18nBot("tgbot.answers.resetTrafficSuccess", "Email=="+email))
 					t.searchClient(chatId, email, callbackQuery.Message.GetMessageID())
 				} else {
@@ -2116,7 +2190,11 @@ func (t *Tgbot) answerCallback(callbackQuery *telego.CallbackQuery, isAdmin bool
 		t.deleteMessageTgBot(chatId, callbackQuery.Message.GetMessageID())
 		t.SendMsgToTgbotDeleteAfter(chatId, t.I18nBot("tgbot.messages.using_default_value"), 3, tu.ReplyKeyboardRemove())
 		deleteUserState(chatId)
-		inbound, _ := t.inboundService.GetInbound(receiver_inbound_ID)
+		inbound, err := t.inboundService.GetInbound(receiver_inbound_ID)
+		if err != nil || inbound == nil {
+			t.SendMsgToTgbot(chatId, t.I18nBot("tgbot.answers.getInboundsFailed"), tu.ReplyKeyboardRemove())
+			return
+		}
 		message_text, _ := t.BuildInboundClientDataMessage(inbound.Remark, inbound.Protocol)
 		t.addClient(chatId, message_text)
 	case "add_client_cancel":
@@ -2199,15 +2277,22 @@ func (t *Tgbot) answerCallback(callbackQuery *telego.CallbackQuery, isAdmin bool
 			return
 		}
 
+		anyRestart := false
 		for _, email := range emails {
-			err := t.inboundService.ResetClientTrafficByEmail(email)
+			needRestart, err := t.inboundService.ResetClientTraffic(0, email)
 			if err == nil {
-				msg := t.I18nBot("tgbot.messages.SuccessResetTraffic", "ClientEmail=="+email)
+				if needRestart {
+					anyRestart = true
+				}
+				msg := t.I18nBot("tgbot.messages.SuccessResetTraffic", "ClientEmail=="+html.EscapeString(email))
 				t.SendMsgToTgbot(chatId, msg, tu.ReplyKeyboardRemove())
 			} else {
-				msg := t.I18nBot("tgbot.messages.FailedResetTraffic", "ClientEmail=="+email, "ErrorMessage=="+err.Error())
+				msg := t.I18nBot("tgbot.messages.FailedResetTraffic", "ClientEmail=="+html.EscapeString(email), "ErrorMessage=="+html.EscapeString(err.Error()))
 				t.SendMsgToTgbot(chatId, msg, tu.ReplyKeyboardRemove())
 			}
+		}
+		if anyRestart {
+			t.xrayService.SetToNeedRestart()
 		}
 
 		t.SendMsgToTgbot(chatId, t.I18nBot("tgbot.messages.FinishProcess"), tu.ReplyKeyboardRemove())
@@ -2271,16 +2356,16 @@ func (t *Tgbot) BuildInboundClientDataMessage(inbound_remark string, protocol mo
 	var message string
 
 	currentTime := time.Now()
-	timestampMillis := currentTime.UnixNano() / int64(time.Millisecond)
+	nowUnix := currentTime.Unix()
 
 	expiryTime := ""
-	diff := client_ExpiryTime/1000 - timestampMillis
+	diff := client_ExpiryTime/1000 - nowUnix
 	if client_ExpiryTime == 0 {
 		expiryTime = t.I18nBot("tgbot.unlimited")
-	} else if diff > 172800 {
-		expiryTime = time.Unix((client_ExpiryTime / 1000), 0).Format("2006-01-02 15:04:05")
 	} else if client_ExpiryTime < 0 {
 		expiryTime = fmt.Sprintf("%d %s", client_ExpiryTime/-86400000, t.I18nBot("tgbot.days"))
+	} else if diff > 172800 {
+		expiryTime = time.Unix((client_ExpiryTime / 1000), 0).Format("2006-01-02 15:04:05")
 	} else {
 		expiryTime = fmt.Sprintf("%d %s", diff/3600, t.I18nBot("tgbot.hours"))
 	}
@@ -2299,15 +2384,18 @@ func (t *Tgbot) BuildInboundClientDataMessage(inbound_remark string, protocol mo
 		ip_limit = fmt.Sprint(client_LimitIP)
 	}
 
+	safeRemark := html.EscapeString(inbound_remark)
+	safeEmail := html.EscapeString(client_Email)
+	safeComment := html.EscapeString(client_Comment)
 	switch protocol {
 	case model.VMESS, model.VLESS:
-		message = t.I18nBot("tgbot.messages.inbound_client_data_id", "InboundRemark=="+inbound_remark, "ClientId=="+client_Id, "ClientEmail=="+client_Email, "ClientTraffic=="+traffic_value, "ClientExp=="+expiryTime, "IpLimit=="+ip_limit, "ClientComment=="+client_Comment)
+		message = t.I18nBot("tgbot.messages.inbound_client_data_id", "InboundRemark=="+safeRemark, "ClientId=="+html.EscapeString(client_Id), "ClientEmail=="+safeEmail, "ClientTraffic=="+traffic_value, "ClientExp=="+expiryTime, "IpLimit=="+ip_limit, "ClientComment=="+safeComment)
 
 	case model.Trojan:
-		message = t.I18nBot("tgbot.messages.inbound_client_data_pass", "InboundRemark=="+inbound_remark, "ClientPass=="+client_TrPassword, "ClientEmail=="+client_Email, "ClientTraffic=="+traffic_value, "ClientExp=="+expiryTime, "IpLimit=="+ip_limit, "ClientComment=="+client_Comment)
+		message = t.I18nBot("tgbot.messages.inbound_client_data_pass", "InboundRemark=="+safeRemark, "ClientPass=="+html.EscapeString(client_TrPassword), "ClientEmail=="+safeEmail, "ClientTraffic=="+traffic_value, "ClientExp=="+expiryTime, "IpLimit=="+ip_limit, "ClientComment=="+safeComment)
 
 	case model.Shadowsocks:
-		message = t.I18nBot("tgbot.messages.inbound_client_data_pass", "InboundRemark=="+inbound_remark, "ClientPass=="+client_ShPassword, "ClientEmail=="+client_Email, "ClientTraffic=="+traffic_value, "ClientExp=="+expiryTime, "IpLimit=="+ip_limit, "ClientComment=="+client_Comment)
+		message = t.I18nBot("tgbot.messages.inbound_client_data_pass", "InboundRemark=="+safeRemark, "ClientPass=="+html.EscapeString(client_ShPassword), "ClientEmail=="+safeEmail, "ClientTraffic=="+traffic_value, "ClientExp=="+expiryTime, "IpLimit=="+ip_limit, "ClientComment=="+safeComment)
 
 	default:
 		return "", errors.New("unknown protocol")
@@ -2485,7 +2573,11 @@ func (t *Tgbot) SendAnswer(chatId int64, msg string, isAdmin bool) {
 
 // SendMsgToTgbot sends a message to the Telegram bot with optional reply markup.
 func (t *Tgbot) SendMsgToTgbot(chatId int64, msg string, replyMarkup ...telego.ReplyMarkup) {
-	if !isRunning {
+	tgBotMutex.Lock()
+	running := isRunning
+	activeBot := bot
+	tgBotMutex.Unlock()
+	if !running || activeBot == nil {
 		return
 	}
 
@@ -2510,7 +2602,7 @@ func (t *Tgbot) SendMsgToTgbot(chatId int64, msg string, replyMarkup ...telego.R
 				allMessages[lastIndex] += "\r\n\r\n" + message
 			}
 		}
-		if strings.TrimSpace(allMessages[len(allMessages)-1]) == "" {
+		if len(allMessages) > 0 && strings.TrimSpace(allMessages[len(allMessages)-1]) == "" {
 			allMessages = allMessages[:len(allMessages)-1]
 		}
 	} else {
@@ -2531,7 +2623,7 @@ func (t *Tgbot) SendMsgToTgbot(chatId int64, msg string, replyMarkup ...telego.R
 		maxRetries := 3
 		for attempt := range maxRetries {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			_, err := bot.SendMessage(ctx, &params)
+			_, err := activeBot.SendMessage(ctx, &params)
 			cancel()
 
 			if err == nil {
@@ -2601,11 +2693,15 @@ func (t *Tgbot) buildSubscriptionURLs(email string) (string, string, error) {
 		}
 	}
 
-	host := subDomain
+	cleanDomain := strings.Trim(subDomain, "[]")
+	host := cleanDomain
+	if strings.Contains(cleanDomain, ":") {
+		host = "[" + cleanDomain + "]"
+	}
 	if (subPort == 443 && tls) || (subPort == 80 && !tls) {
 		// standard ports: no port in host
 	} else {
-		host = fmt.Sprintf("%s:%d", subDomain, subPort)
+		host = net.JoinHostPort(cleanDomain, strconv.Itoa(subPort))
 	}
 
 	// Ensure paths
@@ -2658,9 +2754,9 @@ func (t *Tgbot) sendClientSubLinks(chatId int64, email string) {
 		t.SendMsgToTgbot(chatId, t.I18nBot("tgbot.answers.errorOperation")+"\r\n"+err.Error())
 		return
 	}
-	msg := "Subscription URL:\r\n<code>" + subURL + "</code>"
+	msg := "Subscription URL:\r\n<code>" + html.EscapeString(subURL) + "</code>"
 	if subJsonURL != "" {
-		msg += "\r\n\r\nJSON URL:\r\n<code>" + subJsonURL + "</code>"
+		msg += "\r\n\r\nJSON URL:\r\n<code>" + html.EscapeString(subJsonURL) + "</code>"
 	}
 	inlineKeyboard := tu.InlineKeyboard(
 		tu.InlineKeyboardRow(
@@ -2696,7 +2792,15 @@ func (t *Tgbot) sendClientIndividualLinks(chatId int64, email string) {
 	defer cancel()
 	req = req.WithContext(ctx)
 
-	resp, err := optimizedHTTPClient.Do(req)
+	tgBotMutex.Lock()
+	httpClient := optimizedHTTPClient
+	tgBotMutex.Unlock()
+	if httpClient == nil {
+		t.SendMsgToTgbot(chatId, t.I18nBot("tgbot.answers.errorOperation"))
+		return
+	}
+
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		t.SendMsgToTgbot(chatId, t.I18nBot("tgbot.answers.errorOperation")+"\r\n"+err.Error())
 		return
@@ -2737,19 +2841,25 @@ func (t *Tgbot) sendClientIndividualLinks(chatId int64, email string) {
 		return
 	}
 
-	// Send in chunks to respect message length; use monospace formatting
-	const maxPerMessage = 50
-	for i := 0; i < len(cleaned); i += maxPerMessage {
-		j := i + maxPerMessage
-		if j > len(cleaned) {
-			j = len(cleaned)
+	// Send in chunks bounded by both link count and Telegram HTML message size limit.
+	const (
+		maxPerMessage   = 50
+		maxMessageBytes = 3500
+	)
+	header := t.I18nBot("subscription.individualLinks") + ":\r\n"
+	msg := header
+	countInChunk := 0
+	for _, link := range cleaned {
+		line := "<code>" + html.EscapeString(link) + "</code>\r\n"
+		if countInChunk > 0 && (countInChunk >= maxPerMessage || len(msg)+len(line) > maxMessageBytes) {
+			t.SendMsgToTgbot(chatId, msg)
+			msg = header
+			countInChunk = 0
 		}
-		chunk := cleaned[i:j]
-		msg := t.I18nBot("subscription.individualLinks") + ":\r\n"
-		for _, link := range chunk {
-			// wrap each link in <code>
-			msg += "<code>" + link + "</code>\r\n"
-		}
+		msg += line
+		countInChunk++
+	}
+	if countInChunk > 0 {
 		t.SendMsgToTgbot(chatId, msg)
 	}
 }
@@ -2773,13 +2883,23 @@ func (t *Tgbot) sendClientQRLinks(chatId int64, email string) {
 	// Inform user
 	t.SendMsgToTgbot(chatId, "QRCode"+":")
 
+	tgBotMutex.Lock()
+	activeBot := bot
+	httpClient := optimizedHTTPClient
+	tgBotMutex.Unlock()
+	if activeBot == nil {
+		return
+	}
+
 	// Send sub URL QR (filename: sub.png)
 	if png, err := createQR(subURL, 320); err == nil {
 		document := tu.Document(
 			tu.ID(chatId),
 			tu.FileFromBytes(png, "sub.png"),
 		)
-		_, _ = bot.SendDocument(context.Background(), document)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		_, _ = activeBot.SendDocument(ctx, document)
+		cancel()
 	} else {
 		t.SendMsgToTgbot(chatId, t.I18nBot("tgbot.answers.errorOperation")+"\r\n"+err.Error())
 	}
@@ -2791,7 +2911,9 @@ func (t *Tgbot) sendClientQRLinks(chatId int64, email string) {
 				tu.ID(chatId),
 				tu.FileFromBytes(png, "subjson.png"),
 			)
-			_, _ = bot.SendDocument(context.Background(), document)
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			_, _ = activeBot.SendDocument(ctx, document)
+			cancel()
 		} else {
 			t.SendMsgToTgbot(chatId, t.I18nBot("tgbot.answers.errorOperation")+"\r\n"+err.Error())
 		}
@@ -2799,13 +2921,16 @@ func (t *Tgbot) sendClientQRLinks(chatId int64, email string) {
 
 	// Also generate a few individual links' QRs (first up to 5)
 	subPageURL := subURL
+	if httpClient == nil {
+		return
+	}
 	req, err := http.NewRequest("GET", subPageURL, nil)
 	if err == nil {
 		req.Header.Set("Accept", "text/plain, */*;q=0.1")
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		req = req.WithContext(ctx)
-		if resp, err := optimizedHTTPClient.Do(req); err == nil {
+		if resp, err := httpClient.Do(req); err == nil {
 			body, err := readSuccessfulBodyLimited(resp, maxSubscriptionBytes)
 			if err != nil {
 				logger.Warning("Failed to read subscription links for QR:", err)
@@ -2839,7 +2964,9 @@ func (t *Tgbot) sendClientQRLinks(chatId int64, email string) {
 								tu.ID(chatId),
 								tu.FileFromBytes(png, filename),
 							)
-							_, _ = bot.SendDocument(context.Background(), document)
+							docCtx, docCancel := context.WithTimeout(context.Background(), 30*time.Second)
+							_, _ = activeBot.SendDocument(docCtx, document)
+							docCancel()
 							// Reduced delay for better performance
 							if i < max-1 { // Only delay between documents, not after the last one
 								time.Sleep(50 * time.Millisecond)
@@ -2856,12 +2983,15 @@ func (t *Tgbot) sendClientQRLinks(chatId int64, email string) {
 
 // SendMsgToTgbotAdmins sends a message to all admin Telegram chats.
 func (t *Tgbot) SendMsgToTgbotAdmins(msg string, replyMarkup ...telego.ReplyMarkup) {
+	tgBotMutex.Lock()
+	admins := slices.Clone(adminIds)
+	tgBotMutex.Unlock()
 	if len(replyMarkup) > 0 {
-		for _, adminId := range adminIds {
+		for _, adminId := range admins {
 			t.SendMsgToTgbot(adminId, msg, replyMarkup[0])
 		}
 	} else {
-		for _, adminId := range adminIds {
+		for _, adminId := range admins {
 			t.SendMsgToTgbot(adminId, msg)
 		}
 	}
@@ -2894,10 +3024,13 @@ func (t *Tgbot) SendBackupToAdmins() {
 	if !t.IsRunning() {
 		return
 	}
-	for i, adminId := range adminIds {
-		t.sendBackup(int64(adminId))
+	tgBotMutex.Lock()
+	admins := slices.Clone(adminIds)
+	tgBotMutex.Unlock()
+	for i, adminId := range admins {
+		t.sendBackup(adminId)
 		// Add delay between sends to avoid Telegram rate limits
-		if i < len(adminIds)-1 {
+		if i < len(admins)-1 {
 			time.Sleep(1 * time.Second)
 		}
 	}
@@ -2908,8 +3041,11 @@ func (t *Tgbot) sendExhaustedToAdmins() {
 	if !t.IsRunning() {
 		return
 	}
-	for _, adminId := range adminIds {
-		t.getExhausted(int64(adminId))
+	tgBotMutex.Lock()
+	admins := slices.Clone(adminIds)
+	tgBotMutex.Unlock()
+	for _, adminId := range admins {
+		t.getExhausted(adminId)
 	}
 }
 
@@ -2985,7 +3121,11 @@ func (t *Tgbot) prepareServerUsageInfo() string {
 	}
 
 	info += t.I18nBot("tgbot.messages.serverUpTime", "UpTime=="+strconv.FormatUint(t.lastStatus.Uptime/86400, 10), "Unit=="+t.I18nBot("tgbot.days"))
-	info += t.I18nBot("tgbot.messages.serverLoad", "Load1=="+strconv.FormatFloat(t.lastStatus.Loads[0], 'f', 2, 64), "Load2=="+strconv.FormatFloat(t.lastStatus.Loads[1], 'f', 2, 64), "Load3=="+strconv.FormatFloat(t.lastStatus.Loads[2], 'f', 2, 64))
+	var load1, load2, load3 float64
+	if len(t.lastStatus.Loads) >= 3 {
+		load1, load2, load3 = t.lastStatus.Loads[0], t.lastStatus.Loads[1], t.lastStatus.Loads[2]
+	}
+	info += t.I18nBot("tgbot.messages.serverLoad", "Load1=="+strconv.FormatFloat(load1, 'f', 2, 64), "Load2=="+strconv.FormatFloat(load2, 'f', 2, 64), "Load3=="+strconv.FormatFloat(load3, 'f', 2, 64))
 	info += t.I18nBot("tgbot.messages.serverMemory", "Current=="+common.FormatTrafficUint(t.lastStatus.Mem.Current), "Total=="+common.FormatTrafficUint(t.lastStatus.Mem.Total))
 	info += t.I18nBot("tgbot.messages.onlinesCount", "Count=="+fmt.Sprint(len(onlines)))
 	info += t.I18nBot("tgbot.messages.tcpCount", "Count=="+strconv.Itoa(t.lastStatus.TcpCount))
@@ -3043,7 +3183,7 @@ func (t *Tgbot) getInboundUsages() string {
 		// NOTE:If there no any sessions here,need to notify here
 		// TODO:Sub-node push, automatic conversion format
 		for _, inbound := range inbounds {
-			info.WriteString(t.I18nBot("tgbot.messages.inbound", "Remark=="+inbound.Remark))
+			info.WriteString(t.I18nBot("tgbot.messages.inbound", "Remark=="+html.EscapeString(inbound.Remark)))
 			info.WriteString(t.I18nBot("tgbot.messages.port", "Port=="+strconv.Itoa(inbound.Port)))
 			info.WriteString(t.I18nBot("tgbot.messages.traffic", "Total=="+common.FormatTraffic((inbound.Up+inbound.Down)), "Upload=="+common.FormatTraffic(inbound.Up), "Download=="+common.FormatTraffic(inbound.Down)))
 
@@ -3175,6 +3315,9 @@ func (t *Tgbot) getInboundsAddClient() (*telego.InlineKeyboardMarkup, error) {
 		model.Mixed:     true,
 		model.WireGuard: true,
 		model.HTTP:      true,
+		model.Tun:       true,
+		model.Hysteria:  true,
+		model.Hysteria2: true,
 	}
 
 	var buttons []telego.InlineKeyboardButton
@@ -3251,6 +3394,9 @@ func (t *Tgbot) clientInfoMsg(
 	diff := traffic.ExpiryTime/1000 - now
 	if traffic.ExpiryTime == 0 {
 		expiryTime = t.I18nBot("tgbot.unlimited")
+	} else if traffic.ExpiryTime < 0 {
+		expiryTime = fmt.Sprintf("%d %s", traffic.ExpiryTime/-86400000, t.I18nBot("tgbot.days"))
+		flag = true
 	} else if diff > 172800 || !traffic.Enable {
 		expiryTime = time.Unix((traffic.ExpiryTime / 1000), 0).Format("2006-01-02 15:04:05")
 		if diff > 0 {
@@ -3269,9 +3415,6 @@ func (t *Tgbot) clientInfoMsg(
 			}
 			expiryTime += fmt.Sprintf(" (%s)", remainingTime)
 		}
-	} else if traffic.ExpiryTime < 0 {
-		expiryTime = fmt.Sprintf("%d %s", traffic.ExpiryTime/-86400000, t.I18nBot("tgbot.days"))
-		flag = true
 	} else {
 		expiryTime = fmt.Sprintf("%d %s", diff/3600, t.I18nBot("tgbot.hours"))
 		flag = true
@@ -3312,7 +3455,7 @@ func (t *Tgbot) clientInfoMsg(
 	}
 
 	output := ""
-	output += t.I18nBot("tgbot.messages.email", "Email=="+traffic.Email)
+	output += t.I18nBot("tgbot.messages.email", "Email=="+html.EscapeString(traffic.Email))
 	if printEnabled {
 		output += t.I18nBot("tgbot.messages.enabled", "Enable=="+enabled)
 	}
@@ -3871,35 +4014,48 @@ func (t *Tgbot) sendBackup(chatId int64) {
 	output := t.I18nBot("tgbot.messages.backupTime", "Time=="+time.Now().Format("2006-01-02 15:04:05"))
 	t.SendMsgToTgbot(chatId, output)
 
-	// Update by manually trigger a checkpoint operation
-	err := database.Checkpoint()
-	if err != nil {
-		logger.Error("Error in trigger a checkpoint operation: ", err)
+	tgBotMutex.Lock()
+	activeBot := bot
+	tgBotMutex.Unlock()
+	if activeBot == nil {
+		return
 	}
 
-	// Send database backup
-	file, err := os.Open(config.GetDBPath())
+	// Send database backup using an online consistent SQLite snapshot
+	tmpBackup, err := os.CreateTemp(config.GetDBFolderPath(), "tgbot-backup-*.db")
 	if err == nil {
-		defer file.Close()
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		document := tu.Document(
-			tu.ID(chatId),
-			tu.File(file),
-		)
-		_, err = bot.SendDocument(ctx, document)
-		if err != nil {
-			logger.Error("Error in uploading backup: ", err)
+		backupPath := tmpBackup.Name()
+		_ = tmpBackup.Close()
+		_ = os.Remove(backupPath)
+		if bErr := database.BackupSQLite(backupPath); bErr != nil {
+			logger.Error("Error in creating sqlite backup snapshot: ", bErr)
+		} else {
+			data, rErr := os.ReadFile(backupPath)
+			_ = os.Remove(backupPath)
+			if rErr != nil {
+				logger.Error("Error in reading sqlite backup snapshot: ", rErr)
+			} else {
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				document := tu.Document(
+					tu.ID(chatId),
+					tu.FileFromBytes(data, "x-ui.db"),
+				)
+				_, err = activeBot.SendDocument(ctx, document)
+				cancel()
+				if err != nil {
+					logger.Error("Error in uploading backup: ", err)
+				}
+			}
 		}
 	} else {
-		logger.Error("Error in opening db file for backup: ", err)
+		logger.Error("Error in creating temp file for backup: ", err)
 	}
 
 	// Small delay between file sends
 	time.Sleep(500 * time.Millisecond)
 
 	// Send config.json backup
-	file, err = os.Open(xray.GetConfigPath())
+	file, err := os.Open(xray.GetConfigPath())
 	if err == nil {
 		defer file.Close()
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -3908,7 +4064,7 @@ func (t *Tgbot) sendBackup(chatId int64) {
 			tu.ID(chatId),
 			tu.File(file),
 		)
-		_, err = bot.SendDocument(ctx, document)
+		_, err = activeBot.SendDocument(ctx, document)
 		if err != nil {
 			logger.Error("Error in uploading config.json: ", err)
 		}

@@ -150,12 +150,29 @@ install_base() {
             zypper refresh && zypper -q install -y cron curl tar timezone socat ca-certificates openssl
         ;;
         alpine)
-            apk update && apk add dcron curl tar tzdata socat ca-certificates openssl
+            apk update && apk add dcron curl tar tzdata socat ca-certificates openssl coreutils
         ;;
         *)
             apt-get update && apt-get install -y -q cron curl tar tzdata socat ca-certificates openssl
         ;;
     esac
+}
+
+run_downloaded_script() (
+    local url="$1" interpreter="$2" script
+    shift 2
+    script=$(mktemp) || exit 1
+    trap 'rm -f -- "$script"' EXIT
+    if ! curl -fLsS -o "$script" "$url" && ! curl -4fLsS -o "$script" "$url"; then
+        exit 1
+    fi
+    [[ -s "$script" ]] || exit 1
+    "$interpreter" "$script" "$@"
+)
+
+curl_download_with_fallback() {
+    local dest="$1" url="$2"
+    curl -fLRo "$dest" "$url" 2>/dev/null || curl -4fLRo "$dest" "$url"
 }
 
 gen_random_string() {
@@ -168,7 +185,7 @@ gen_random_string() {
 install_acme() {
     echo -e "${green}正在安装 acme.sh，用于管理 SSL 证书...${plain}"
     cd ~ || return 1
-    if ! curl -s https://get.acme.sh | sh >/dev/null 2>&1; then
+    if ! run_downloaded_script https://get.acme.sh sh >/dev/null 2>&1; then
         echo -e "${red}acme.sh 安装失败${plain}"
         return 1
     else
@@ -333,7 +350,7 @@ ssl_cert_issue() {
     if ! command -v ~/.acme.sh/acme.sh &>/dev/null; then
         echo "未找到 acme.sh，正在安装..."
         cd ~ || return 1
-        if ! curl -s https://get.acme.sh | sh; then
+        if ! run_downloaded_script https://get.acme.sh sh; then
             echo -e "${red}acme.sh 安装失败${plain}"
             return 1
         else
@@ -384,9 +401,10 @@ ssl_cert_issue() {
     fi
 
     # get the port number for the standalone server
-    local WebPort=80
+    local WebPort=""
     read -rp "请选择用于签发证书的端口（默认 80）：" WebPort
-    if [[ ${WebPort} -gt 65535 || ${WebPort} -lt 1 ]]; then
+    WebPort="${WebPort:-80}"
+    if ! [[ "${WebPort}" =~ ^[0-9]+$ ]] || ((WebPort < 1 || WebPort > 65535)); then
         echo -e "${yellow}输入的端口 ${WebPort} 无效，将使用默认端口 80。${plain}"
         WebPort=80
     fi
@@ -699,8 +717,14 @@ config_after_install() {
             
             read -rp "是否自定义面板端口？（选择 n 将自动生成随机端口）[y/n]: " config_confirm
             if [[ "${config_confirm}" == "y" || "${config_confirm}" == "Y" ]]; then
-                read -rp "请设置面板端口：" config_port
-                echo -e "${yellow}面板端口：${config_port}${plain}"
+                while true; do
+                    read -rp "请设置面板端口：" config_port
+                    if [[ "${config_port}" =~ ^[0-9]+$ ]] && ((config_port >= 1 && config_port <= 65535)); then
+                        echo -e "${yellow}面板端口：${config_port}${plain}"
+                        break
+                    fi
+                    echo -e "${red}端口无效（请输入 1-65535 之间的数字）。${plain}"
+                done
             else
                 local config_port
                 config_port=$(shuf -i 1024-62000 -n 1)
@@ -920,7 +944,7 @@ install_x-ui() {
             echo -e "${yellow}已回退到最新公开 Release：${tag_version}。建议将稳定版本标记为正式 Release。${plain}"
         fi
         echo -e "已获取 SuperXray 版本：${tag_version}，开始安装..."
-        if ! curl -4fLRo "$release_stage/release.tar.gz" "${release_base}/releases/download/${tag_version}/x-ui-linux-${package_arch}.tar.gz"; then
+        if ! curl_download_with_fallback "$release_stage/release.tar.gz" "${release_base}/releases/download/${tag_version}/x-ui-linux-${package_arch}.tar.gz"; then
             echo -e "${red}下载 x-ui 失败，请确认服务器可以访问 GitHub ${plain}"
             exit 1
         fi
@@ -936,7 +960,7 @@ install_x-ui() {
         
         url="${release_base}/releases/download/${tag_version}/x-ui-linux-${package_arch}.tar.gz"
         echo -e "开始安装 x-ui $1"
-        if ! curl -4fLRo "$release_stage/release.tar.gz" "$url"; then
+        if ! curl_download_with_fallback "$release_stage/release.tar.gz" "$url"; then
             echo -e "${red}下载 x-ui $1 失败，请检查该版本是否存在 ${plain}"
             exit 1
         fi
@@ -946,7 +970,7 @@ install_x-ui() {
         exit 1
     fi
     raw_base="https://raw.githubusercontent.com/${script_repo}/${tag_version}"
-    if ! curl -4fLRo "$release_stage/menu.sh" "${raw_base}/x-ui.sh"; then
+    if ! curl_download_with_fallback "$release_stage/menu.sh" "${raw_base}/x-ui.sh"; then
         echo -e "${red}下载 x-ui.sh 失败${plain}"
         exit 1
     fi
@@ -975,7 +999,7 @@ install_x-ui() {
     fi
     
     if [[ $release == "alpine" ]]; then
-        if ! curl -4fLRo /etc/init.d/x-ui "${raw_base}/x-ui.rc"; then
+        if ! curl_download_with_fallback /etc/init.d/x-ui "${raw_base}/x-ui.rc"; then
             echo -e "${red}下载 x-ui.rc 失败${plain}"
             exit 1
         fi
@@ -1032,7 +1056,7 @@ install_x-ui() {
                 arch | manjaro | parch) service_suffix=arch ;;
                 *) service_suffix=rhel ;;
             esac
-            if ! curl -4fLRo "$xui_service/x-ui.service" "$raw_base/x-ui.service.$service_suffix" >/dev/null 2>&1; then
+            if ! curl_download_with_fallback "$xui_service/x-ui.service" "$raw_base/x-ui.service.$service_suffix" >/dev/null 2>&1; then
                 echo -e "${red}从 GitHub 安装 x-ui.service 失败${plain}"
                 exit 1
             fi

@@ -25,6 +25,7 @@ var (
 	xrayProcessMu     sync.RWMutex
 	lock              sync.Mutex
 	isNeedXrayRestart atomic.Bool // Indicates that restart was requested for Xray
+	xrayTemplateDirty atomic.Bool // Tracks whether xrayTemplateConfig was saved after last Xray start
 	isManuallyStopped atomic.Bool // Indicates that Xray was stopped manually from the panel
 )
 
@@ -401,6 +402,7 @@ func (s *XrayService) restartXray(isForce bool) (err error) {
 		return err
 	}
 	setXrayProcess(next)
+	xrayTemplateDirty.Store(false)
 
 	return nil
 }
@@ -440,7 +442,11 @@ func (s *XrayService) IsNeedRestartAndSetFalse() bool {
 	return isNeedXrayRestart.CompareAndSwap(true, false)
 }
 
-// DidXrayCrash checks if Xray crashed by verifying it's not running and wasn't manually stopped.
+// IsXrayTemplateRestartPending reports whether xrayTemplateConfig was saved or
+// an Xray restart was marked pending since the last successful Xray start.
+func IsXrayTemplateRestartPending() bool {
+	return xrayTemplateDirty.Load() || isNeedXrayRestart.Load()
+}
 func (s *XrayService) DidXrayCrash() bool {
 	return !s.IsXrayRunning() && !isManuallyStopped.Load()
 }

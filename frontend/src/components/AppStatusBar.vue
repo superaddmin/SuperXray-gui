@@ -30,7 +30,7 @@
 
 <script setup lang="ts">
 import { Button as AButton, Tag as ATag } from 'ant-design-vue';
-import { computed, onMounted } from 'vue';
+import { computed, onMounted, onUnmounted } from 'vue';
 
 import { getLanguageButtonLabel, getLanguageToggleAriaLabel, translate } from '@/i18n/messages';
 import { useAppStore } from '@/stores/app';
@@ -73,5 +73,9 @@ onMounted(() => {
   serverStore.connectRealtime();
   void serverStore.refreshStatus();
   void serverStore.refreshPanelUpdate();
+});
+
+onUnmounted(() => {
+  serverStore.disconnectRealtime();
 });
 </script>

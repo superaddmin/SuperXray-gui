@@ -51,6 +51,13 @@ export interface PanelSettings {
   subJsonURI: string;
   subClashEnable: boolean;
   subClashFullTemplateEnable: boolean;
+  subClashAiPolicyMode: string;
+  subClashAiGroupType: string;
+  subClashAiResidentialOnly: boolean;
+  subClashAiBlockQuic: boolean;
+  subClashDnsFollowAiGroup: boolean;
+  subClashAiExtraRules: string;
+  subClashRuleProviderBase: string;
   subClashPath: string;
   subClashURI: string;
   subJsonFragment: string;

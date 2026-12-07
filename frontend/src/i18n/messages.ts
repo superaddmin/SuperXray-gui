@@ -270,6 +270,7 @@ const messages = {
   'field.newPassword': { 'zh-CN': '新密码', 'en-US': 'New Password' },
   'field.newUsername': { 'zh-CN': '新用户名', 'en-US': 'New Username' },
   'field.pageSize': { 'zh-CN': '分页大小', 'en-US': 'Page Size' },
+  'field.panelLogLevel': { 'zh-CN': '面板日志级别', 'en-US': 'Panel log level' },
   'field.password': { 'zh-CN': '密码', 'en-US': 'Password' },
   'field.port': { 'zh-CN': '端口', 'en-US': 'Port' },
   'field.profileUrl': { 'zh-CN': '配置 URL', 'en-US': 'Profile URL' },
@@ -327,6 +328,7 @@ const messages = {
     'zh-CN': '检查面板和 Xray 日志，支持筛选、导出与自动跟随。',
     'en-US': 'Inspect panel and Xray logs with filtering, export, and auto-follow controls.',
   },
+  'logs.lineCount': { 'zh-CN': '日志行数', 'en-US': 'Log line count' },
   'logs.locked': { 'zh-CN': '锁定', 'en-US': 'Locked' },
   'logs.source': { 'zh-CN': '日志来源', 'en-US': 'Log source' },
   'nav.cores': { 'zh-CN': '内核', 'en-US': 'Cores' },
@@ -1345,11 +1347,11 @@ const attributeTextToKey: Record<string, MessageKey> = {
   'Import database file': 'action.import',
   'Include syslog': 'common.syslog',
   'Key file': 'field.keyFile',
-  'Log line count': 'logs.source',
+  'Log line count': 'logs.lineCount',
   'Log source': 'logs.source',
   'Outbound test URL': 'field.url',
   'Page size': 'field.pageSize',
-  'Panel log level': 'logs.source',
+  'Panel log level': 'field.panelLogLevel',
   Password: 'field.password',
   'Remark model': 'field.remarkModel',
   'Select Xray version': 'common.version',
@@ -1438,18 +1440,17 @@ export function translateDomText(source: string, locale: AppLocale): string {
     return locale === 'zh-CN' ? reviewedEntry.zhCN : reviewedEntry.enUS;
   }
 
-  const dynamicText = translateDynamicText(source, locale);
-  if (dynamicText) {
-    return dynamicText;
-  }
-
   const key =
     textToKey[source] ||
     (isUppercaseLabel(source)
       ? lowerEnglishTextToKey[source.toLocaleLowerCase('en-US')]
       : undefined) ||
     chineseTextToKey[source];
-  return key ? translate(key, locale) : source;
+  if (key) {
+    return translate(key, locale);
+  }
+
+  return translateDynamicText(source, locale) ?? source;
 }
 
 export function getTranslationAuditReport() {

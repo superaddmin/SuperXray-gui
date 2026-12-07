@@ -15,6 +15,10 @@ export const useServerStore = defineStore('server', {
     panelUpdateLoading: false,
     panelUpdateFetchedAt: 0,
     websocket: null as WebSocket | null,
+    realtimeClients: 0,
+    reconnectAttempts: 0,
+    reconnectTimer: null as ReturnType<typeof setTimeout> | null,
+    shouldReconnect: false,
   }),
   actions: {
     async refreshStatus() {
@@ -51,16 +55,69 @@ export const useServerStore = defineStore('server', {
       }
     },
     connectRealtime() {
-      if (this.websocket || !hasInjectedRuntimeConfig()) {
+      if (!hasInjectedRuntimeConfig()) {
+        return;
+      }
+      this.realtimeClients += 1;
+      this.shouldReconnect = true;
+      if (this.websocket || this.reconnectTimer) {
         return;
       }
 
-      this.websocket = openPanelWebSocket(
-        (message) => this.handleRealtimeMessage(message),
+      this.openRealtimeSocket();
+    },
+    openRealtimeSocket() {
+      if (!this.shouldReconnect || this.websocket || !hasInjectedRuntimeConfig()) {
+        return;
+      }
+
+      const socket = openPanelWebSocket(
+        (message) => {
+          this.reconnectAttempts = 0;
+          this.handleRealtimeMessage(message);
+        },
         () => {
-          this.websocket = null;
+          if (this.websocket === socket) {
+            this.websocket = null;
+          }
+          if (this.shouldReconnect) {
+            this.scheduleReconnect();
+          }
         },
       );
+      if (socket) {
+        socket.addEventListener('open', () => {
+          this.reconnectAttempts = 0;
+        });
+        this.websocket = socket;
+      }
+    },
+    scheduleReconnect() {
+      if (!this.shouldReconnect || this.reconnectTimer) {
+        return;
+      }
+      const delayMs = Math.min(30_000, 1_000 * 2 ** Math.min(this.reconnectAttempts, 5));
+      this.reconnectAttempts += 1;
+      this.reconnectTimer = setTimeout(() => {
+        this.reconnectTimer = null;
+        this.openRealtimeSocket();
+      }, delayMs);
+    },
+    disconnectRealtime() {
+      this.realtimeClients = Math.max(0, this.realtimeClients - 1);
+      if (this.realtimeClients > 0) {
+        return;
+      }
+      this.shouldReconnect = false;
+      this.reconnectAttempts = 0;
+      if (this.reconnectTimer) {
+        clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = null;
+      }
+      if (this.websocket) {
+        this.websocket.close();
+        this.websocket = null;
+      }
     },
     handleRealtimeMessage(message: PanelWebSocketMessage) {
       if (message.type === 'status') {

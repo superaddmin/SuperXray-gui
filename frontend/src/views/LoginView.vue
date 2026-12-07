@@ -151,7 +151,7 @@ async function handleSubmit() {
         twoFactorCode: formState.twoFactorCode,
         username: formState.username,
       },
-      { redirectOnUnauthorized: false },
+      { notifyOnError: false, redirectOnUnauthorized: false },
     );
     window.location.assign(runtimeConfig.uiBasePath);
   } catch (error) {

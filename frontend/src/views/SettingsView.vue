@@ -428,6 +428,60 @@
                 </AFormItem>
               </div>
             </FormSection>
+
+            <FormSection
+              eyebrow="Subscription"
+              title="AI Anti-Leak Policy"
+              description="Control multi-platform AI routing, DNS decoupling, and residential node tiering for Clash/Mihomo subscriptions. Changes apply live without restarting the panel."
+            >
+              <div class="form-grid">
+                <AFormItem label="AI Policy Mode">
+                  <ASelect
+                    v-model:value="settings.subClashAiPolicyMode"
+                    aria-label="Clash AI policy mode"
+                    :options="clashAiPolicyModeOptions"
+                  />
+                </AFormItem>
+                <AFormItem label="AI Group Strategy">
+                  <ASelect
+                    v-model:value="settings.subClashAiGroupType"
+                    aria-label="Clash AI group strategy"
+                    :options="clashAiGroupTypeOptions"
+                  />
+                </AFormItem>
+                <AFormItem label="Pinned Rule Provider Base">
+                  <AInput
+                    v-model:value="settings.subClashRuleProviderBase"
+                    placeholder="https://raw.githubusercontent.com/ryuu-restart/agent-route/release/mihomo/"
+                  />
+                </AFormItem>
+              </div>
+              <div class="settings-switch-row">
+                <ACheckbox v-model:checked="settings.subClashAiResidentialOnly">
+                  Residential / Clean Nodes Only (Fail-Safe)
+                </ACheckbox>
+                <ACheckbox v-model:checked="settings.subClashAiBlockQuic">
+                  Block QUIC (UDP 443) for AI Domains
+                </ACheckbox>
+                <ACheckbox v-model:checked="settings.subClashDnsFollowAiGroup">
+                  Decouple AI DNS Queries via AI-DNS
+                </ACheckbox>
+              </div>
+              <div class="form-json-stack">
+                <AFormItem label="Extra AI Anti-Leak Rules">
+                  <textarea
+                    v-model="settings.subClashAiExtraRules"
+                    class="json-editor compact-json-editor"
+                    placeholder="claude:DOMAIN-SUFFIX,poe.com&#10;openai:DOMAIN,api.openai.com"
+                  />
+                </AFormItem>
+                <AAlert
+                  message="Format each line as <platform>:<DOMAIN|DOMAIN-SUFFIX>,<domain> (platforms: claude, openai, gemini, antigravity). Shared root domains (such as google.com or googleapis.com) are rejected. DNS decoupling and QUIC blocking require Clash Full Template."
+                  show-icon
+                  type="info"
+                />
+              </div>
+            </FormSection>
           </AForm>
         </ATabPane>
 
@@ -774,6 +828,17 @@ const recommendedSubscriptionProfiles: readonly RecommendedSubscriptionProfile[]
   },
 ];
 
+const clashAiPolicyModeOptions = [
+  { label: 'Claude Only (Legacy Default)', value: 'claude-only' },
+  { label: 'Split Groups (Claude / OpenAI / Gemini / Antigravity)', value: 'split' },
+  { label: 'Unified Group (AI-STRICT)', value: 'unified' },
+];
+
+const clashAiGroupTypeOptions = [
+  { label: 'Manual Select (select - Sticky Exit)', value: 'select' },
+  { label: 'Priority Failover (fallback)', value: 'fallback' },
+];
+
 const settingsLoaded = computed(() => Boolean(loadedSettings.value));
 const requiresTwoFactorCode = computed(() =>
   loadedSettings.value?.twoFactorEnable
@@ -845,8 +910,13 @@ const panelProxyAddress = computed({
   get: () =>
     parsePanelProxy(settings.value.panelProxy)?.address ?? settings.value.panelProxy.trim(),
   set: (address: string) => {
-    const trimmed = address.trim();
-    settings.value.panelProxy = trimmed ? `${panelProxyScheme.value}://${trimmed}` : '';
+    const parsed = parsePanelProxy(address);
+    const scheme = parsed ? parsed.scheme : panelProxyScheme.value;
+    const host = (parsed ? parsed.address : address).trim();
+    if (parsed) {
+      panelProxyScheme.value = parsed.scheme;
+    }
+    settings.value.panelProxy = host ? `${scheme}://${host}` : '';
   },
 });
 
@@ -881,7 +951,8 @@ function resetForm() {
 }
 
 function updatePanelProxyScheme(scheme: PanelProxyScheme) {
-  const address = panelProxyAddress.value;
+  const current = settings.value.panelProxy;
+  const address = parsePanelProxy(current)?.address ?? current.trim();
   panelProxyScheme.value = scheme;
   settings.value.panelProxy = address ? `${scheme}://${address}` : '';
 }
@@ -898,9 +969,10 @@ function parsePanelProxy(value: string): { scheme: PanelProxyScheme; address: st
   if (!match) {
     return null;
   }
+  const nested = /^(http|https|socks5|socks5h):\/\/(.*)$/i.exec(match[2].trim());
   return {
-    scheme: match[1].toLowerCase() as PanelProxyScheme,
-    address: match[2],
+    scheme: (nested ? nested[1] : match[1]).toLowerCase() as PanelProxyScheme,
+    address: (nested ? nested[2] : match[2]).trim(),
   };
 }
 
@@ -1227,6 +1299,13 @@ function createEmptySettings(): PanelSettings {
     subJsonURI: '',
     subClashEnable: true,
     subClashFullTemplateEnable: false,
+    subClashAiPolicyMode: 'claude-only',
+    subClashAiGroupType: 'select',
+    subClashAiResidentialOnly: false,
+    subClashAiBlockQuic: false,
+    subClashDnsFollowAiGroup: true,
+    subClashAiExtraRules: '',
+    subClashRuleProviderBase: '',
     subClashPath: '/clash/',
     subClashURI: '',
     subJsonFragment: '',

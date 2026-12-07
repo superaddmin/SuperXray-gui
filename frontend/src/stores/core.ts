@@ -48,13 +48,21 @@ export const useCoreStore = defineStore('core', {
       this.error = '';
       try {
         this.instances = await listCoreInstances({ notifyOnError: false });
-        if (!this.selectedId && this.instances.length > 0) {
-          this.selectedId = this.instances[0].id;
+        const hasSelected = this.instances.some((instance) => instance.id === this.selectedId);
+        if (!hasSelected) {
+          this.selectedId = this.instances[0]?.id || '';
         }
       } catch (error) {
         this.error = getApiErrorMessage(error);
       } finally {
         this.loading = false;
+      }
+    },
+
+    /** 切换当前选中的内核实例。 */
+    selectInstance(id: string) {
+      if (this.instances.some((instance) => instance.id === id)) {
+        this.selectedId = id;
       }
     },
 

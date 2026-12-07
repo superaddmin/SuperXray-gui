@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 )
 
@@ -18,9 +19,10 @@ import (
 type AutoHttpsConn struct {
 	net.Conn
 
-	firstBuf []byte
-	firstErr error
-	bufMu    sync.Mutex
+	allowedDomain string
+	firstBuf      []byte
+	firstErr      error
+	bufMu         sync.Mutex
 
 	readRequestOnce sync.Once
 }
@@ -28,8 +30,14 @@ type AutoHttpsConn struct {
 // NewAutoHttpsConn creates a new AutoHttpsConn that wraps the given connection.
 // It enables automatic redirection of HTTP requests to HTTPS.
 func NewAutoHttpsConn(conn net.Conn) net.Conn {
+	return NewAutoHttpsConnWithDomain(conn, "")
+}
+
+// NewAutoHttpsConnWithDomain creates an AutoHttpsConn that validates Host against allowedDomain when set.
+func NewAutoHttpsConnWithDomain(conn net.Conn, allowedDomain string) net.Conn {
 	return &AutoHttpsConn{
-		Conn: conn,
+		Conn:          conn,
+		allowedDomain: strings.TrimSpace(allowedDomain),
 	}
 }
 
@@ -65,10 +73,36 @@ func (c *AutoHttpsConn) readRequest() {
 		return
 	}
 	resp := http.Response{
-		Header: http.Header{},
+		ProtoMajor: 1,
+		ProtoMinor: 1,
+		Header:     http.Header{},
+	}
+	host := strings.TrimSpace(request.Host)
+	hostname, ok := parseValidRedirectHostname(host)
+	if !ok {
+		resp.StatusCode = http.StatusBadRequest
+		_ = resp.Write(c.Conn)
+		_ = c.Close()
+		c.firstBuf = nil
+		return
+	}
+	if c.allowedDomain != "" && !strings.EqualFold(hostname, c.allowedDomain) {
+		resp.StatusCode = http.StatusForbidden
+		_ = resp.Write(c.Conn)
+		_ = c.Close()
+		c.firstBuf = nil
+		return
+	}
+	targetURI, ok := sanitizeRedirectTarget(request)
+	if !ok {
+		resp.StatusCode = http.StatusBadRequest
+		_ = resp.Write(c.Conn)
+		_ = c.Close()
+		c.firstBuf = nil
+		return
 	}
 	resp.StatusCode = http.StatusTemporaryRedirect
-	location := fmt.Sprintf("https://%v%v", request.Host, request.RequestURI)
+	location := fmt.Sprintf("https://%s%s", host, targetURI)
 	resp.Header.Set("Location", location)
 	if err := resp.Write(c.Conn); err != nil {
 		return
@@ -77,6 +111,55 @@ func (c *AutoHttpsConn) readRequest() {
 		return
 	}
 	c.firstBuf = nil
+}
+
+func parseValidRedirectHostname(host string) (string, bool) {
+	if host == "" || strings.ContainsAny(host, " \t\r\n/@\\") {
+		return "", false
+	}
+	if strings.HasPrefix(host, "[") {
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		} else if !strings.HasSuffix(host, "]") {
+			return "", false
+		}
+		trimmed := strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+		if net.ParseIP(trimmed) == nil {
+			return "", false
+		}
+		return trimmed, true
+	}
+	if strings.Count(host, ":") == 1 {
+		h, p, err := net.SplitHostPort(host)
+		if err != nil || h == "" || p == "" {
+			return "", false
+		}
+		host = h
+	} else if strings.Contains(host, ":") {
+		return "", false
+	}
+	return host, host != ""
+}
+
+func sanitizeRedirectTarget(request *http.Request) (string, bool) {
+	if request == nil || request.URL == nil {
+		return "", false
+	}
+	rawURI := request.RequestURI
+	if !strings.HasPrefix(rawURI, "/") || strings.HasPrefix(rawURI, "//") || strings.ContainsAny(rawURI, "\r\n\\") {
+		return "", false
+	}
+	path := request.URL.EscapedPath()
+	if path == "" {
+		path = "/"
+	}
+	if !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") {
+		return "", false
+	}
+	if request.URL.RawQuery != "" {
+		return path + "?" + request.URL.RawQuery, true
+	}
+	return path, true
 }
 
 // Read implements the net.Conn Read method with automatic HTTPS redirection.

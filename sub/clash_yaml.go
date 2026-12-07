@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"unicode"
 
 	"github.com/goccy/go-yaml"
 )
@@ -23,7 +24,7 @@ func quoteAmbiguousYAMLScalars(v any) any {
 		return nil
 	}
 	if s, ok := v.(string); ok {
-		if s != "" && yamlPlainScalarNotString.MatchString(s) {
+		if s != "" && !strings.ContainsFunc(s, unicode.IsControl) && yamlPlainScalarNotString.MatchString(s) {
 			return yamlQuotedString(s)
 		}
 		return s

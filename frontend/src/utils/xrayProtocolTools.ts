@@ -165,7 +165,7 @@ export function generateProtocolToolCombo(input: ProtocolToolInput): ProtocolToo
         combo,
         runtime: 'xray',
         saveToXray: true,
-        summary: 'VLESS over XHTTP + Reality + Vision',
+        summary: 'VLESS over XHTTP + Reality',
         clientOutbound: jsonText(outbound),
         shareLink: buildVlessShareLink(input, 'xhttp', 'reality'),
       };
@@ -200,7 +200,7 @@ export function generateProtocolToolCombo(input: ProtocolToolInput): ProtocolToo
         saveToXray: true,
         summary: 'Trojan over TCP + TLS',
         clientOutbound: jsonText(outbound),
-        shareLink: `trojan://${password}@${server}:${port}?security=tls&type=tcp&sni=${encodeURIComponent(sni)}#trojan`,
+        shareLink: `trojan://${password}@${formatUriHost(server)}:${port}?security=tls&type=tcp&sni=${encodeURIComponent(sni)}#trojan`,
       };
     }
     case 'shadowsocks-2022': {
@@ -226,7 +226,7 @@ export function generateProtocolToolCombo(input: ProtocolToolInput): ProtocolToo
         saveToXray: true,
         summary: 'Hysteria2 over TLS',
         clientOutbound: jsonText(outbound),
-        shareLink: `hysteria2://${password}@${server}:${port}?security=tls&sni=${encodeURIComponent(sni)}&alpn=h3#hysteria2`,
+        shareLink: `hysteria2://${password}@${formatUriHost(server)}:${port}?security=tls&sni=${encodeURIComponent(sni)}&alpn=h3#hysteria2`,
       };
     }
     case 'tuic-singbox':
@@ -391,6 +391,9 @@ function buildVlessOutbound(
     };
   }
 
+  const flow =
+    network === 'tcp' && (security === 'reality' || security === 'tls') ? 'xtls-rprx-vision' : '';
+
   return {
     protocol: 'vless',
     tag: cleanString(input.tag, 'proxy'),
@@ -403,7 +406,7 @@ function buildVlessOutbound(
             {
               id: uuid,
               encryption: 'none',
-              flow: 'xtls-rprx-vision',
+              flow,
             },
           ],
         },
@@ -425,7 +428,9 @@ function buildVlessShareLink(input: ProtocolToolInput, network: string, security
     sni,
   });
   if (security === 'reality') {
-    query.set('flow', 'xtls-rprx-vision');
+    if (network === 'tcp') {
+      query.set('flow', 'xtls-rprx-vision');
+    }
     query.set('fp', cleanString(input.fingerprint, 'chrome'));
     query.set('pbk', cleanString(input.publicKey, 'PUBLIC_KEY'));
     query.set('sid', cleanString(input.shortId, ''));
@@ -433,13 +438,22 @@ function buildVlessShareLink(input: ProtocolToolInput, network: string, security
   }
   if (network === 'xhttp') {
     query.set('path', cleanString(input.path, '/xhttp'));
+    query.set('host', cleanString(input.host, sni));
     query.set('mode', cleanString(input.modeName, 'auto'));
   }
   if (network === 'ws') {
     query.set('path', cleanString(input.path, '/'));
     query.set('host', cleanString(input.host, sni));
   }
-  return `vless://${uuid}@${server}:${port}?${query.toString()}#${encodeURIComponent(cleanString(input.tag, 'vless'))}`;
+  return `vless://${uuid}@${formatUriHost(server)}:${port}?${query.toString()}#${encodeURIComponent(cleanString(input.tag, 'vless'))}`;
+}
+
+function formatUriHost(host: string): string {
+  const trimmed = host.trim();
+  if (trimmed.includes(':') && !trimmed.startsWith('[') && !trimmed.endsWith(']')) {
+    return `[${trimmed}]`;
+  }
+  return trimmed;
 }
 
 function buildTrojanOutbound(input: ProtocolToolInput): JsonObject {

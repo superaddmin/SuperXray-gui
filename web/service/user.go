@@ -16,6 +16,15 @@ import (
 // MaxUsernameBytes applies to newly configured panel usernames.
 const MaxUsernameBytes = 256
 
+// dummyPasswordHash mitigates username-enumeration timing differences when an account does not exist.
+var dummyPasswordHash = func() string {
+	h, err := crypto.HashPasswordAsBcrypt("superxray-dummy-password-for-timing")
+	if err != nil {
+		return "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
+	}
+	return h
+}()
+
 func validateNewUsername(username string) error {
 	if username == "" {
 		return errors.New("username can not be empty")
@@ -53,9 +62,15 @@ func (s *UserService) GetFirstUser() (*model.User, error) {
 	return s.users().First()
 }
 
+// GetUserByID retrieves a user record by ID from the database.
+func (s *UserService) GetUserByID(id int) (*model.User, error) {
+	return s.users().FindByID(id)
+}
+
 func (s *UserService) CheckUser(username string, password string, twoFactorCode string) (*model.User, error) {
 	user, err := s.users().FindByUsername(username)
 	if err == gorm.ErrRecordNotFound {
+		_ = crypto.CheckPasswordHash(dummyPasswordHash, password)
 		return nil, errors.New("invalid credentials")
 	} else if err != nil {
 		logger.Warning("check user err:", err)
@@ -119,24 +134,12 @@ func (s *UserService) UpdateUser(id int, username string, password string) error
 	if err := validateNewUsername(username); err != nil {
 		return err
 	}
+	if password == "" {
+		return errors.New("password can not be empty")
+	}
 	hashedPassword, err := crypto.HashPasswordAsBcrypt(password)
-
 	if err != nil {
 		return err
-	}
-
-	twoFactorEnable, err := s.settingService.GetTwoFactorEnable()
-	if err != nil {
-		return err
-	}
-
-	if twoFactorEnable {
-		if err := s.settingService.SetTwoFactorEnable(false); err != nil {
-			return err
-		}
-		if err := s.settingService.SetTwoFactorToken(""); err != nil {
-			return err
-		}
 	}
 
 	return s.users().UpdateCredentials(id, username, hashedPassword)

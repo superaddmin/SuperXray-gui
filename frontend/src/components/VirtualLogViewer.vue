@@ -57,12 +57,22 @@ const visibleItems = computed(() =>
 );
 
 watch(
-  () => props.lines.length,
+  () => props.lines,
   () => {
+    const container = containerRef.value;
+    if (container) {
+      viewportHeight.value = container.clientHeight || viewportHeight.value;
+      const maxScrollTop = Math.max(0, totalHeight.value - viewportHeight.value);
+      if (scrollTop.value > maxScrollTop) {
+        scrollTop.value = maxScrollTop;
+        container.scrollTop = maxScrollTop;
+      }
+    }
     if (props.autoFollow) {
       void nextTick(scrollToBottom);
     }
   },
+  { flush: 'post' },
 );
 
 function handleScroll() {

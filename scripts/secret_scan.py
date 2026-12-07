@@ -34,19 +34,23 @@ TEXT_SUFFIXES = {
     ".conf",
     ".crt",
     ".csr",
+    ".csv",
     ".env",
     ".example",
     ".go",
+    ".html",
     ".ini",
     ".js",
     ".json",
     ".key",
     ".md",
     ".pem",
+    ".ps1",
     ".py",
     ".sh",
     ".toml",
     ".ts",
+    ".tsv",
     ".txt",
     ".vue",
     ".yaml",
@@ -70,7 +74,7 @@ PATTERNS = [
     ),
     Pattern(
         "github-token",
-        re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{30,}\b"),
+        re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9_]{30,}|github_pat_[A-Za-z0-9_]{20,})\b"),
         "Remove GitHub tokens and rotate the credential.",
     ),
     Pattern(
@@ -147,7 +151,13 @@ def should_scan(root: pathlib.Path, path: pathlib.Path) -> bool:
     if rel_posix == "scripts/secret_scan.py":
         return False
     suffix = path.suffix.lower()
-    return suffix in TEXT_SUFFIXES or suffix in BINARY_KEY_CONTAINER_SUFFIXES or suffix in BINARY_PRIVATE_KEY_SUFFIXES
+    is_dotenv = path.name.startswith(".env") and not path.name.endswith(".example")
+    return (
+        is_dotenv
+        or suffix in TEXT_SUFFIXES
+        or suffix in BINARY_KEY_CONTAINER_SUFFIXES
+        or suffix in BINARY_PRIVATE_KEY_SUFFIXES
+    )
 
 
 def scan_file(root: pathlib.Path, path: pathlib.Path) -> list[str]:
@@ -169,9 +179,10 @@ def scan_file(root: pathlib.Path, path: pathlib.Path) -> list[str]:
             return [binary_key_material_finding(rel)]
         return []
     findings: list[str] = []
+    is_doc_like = (path.suffix.lower() in DOC_SUFFIXES) or path.name.startswith(".env")
     for lineno, line in enumerate(text.splitlines(), start=1):
         for pattern in PATTERNS:
-            if pattern.suffixes is not None and path.suffix.lower() not in pattern.suffixes:
+            if pattern.suffixes is not None and not is_doc_like:
                 continue
             if pattern.name == "private-key" and private_key_looks_like_fixture(line):
                 continue
@@ -179,7 +190,7 @@ def scan_file(root: pathlib.Path, path: pathlib.Path) -> list[str]:
                 if any(not uri_looks_like_fixture(match.group()) for match in pattern.regex.finditer(line)):
                     findings.append(f"{rel}:{lineno}: {pattern.name}: {pattern.guidance}")
                 continue
-            if pattern.name in {"sub-id", "explicit-proxy-password"} and "<" in line:
+            if pattern.name in {"sub-id", "explicit-proxy-password"} and re.search(r"<[A-Z0-9_]+>", line):
                 continue
             if pattern.regex.search(line):
                 findings.append(f"{rel}:{lineno}: {pattern.name}: {pattern.guidance}")

@@ -1419,6 +1419,7 @@ function buildVmessShareLink(
 ): string {
   const stream = parseInboundStreamSettings(inbound);
   const security = resolveShareSecurity(stream, options.forceTls);
+  const transport = extractTransportShareFields(stream);
   const payload: Record<string, unknown> = {
     v: '2',
     ps: shareLinkRemark(inbound, client, options),
@@ -1428,9 +1429,9 @@ function buildVmessShareLink(
     aid: '0',
     scy: client.security || 'auto',
     net: stream.network || 'tcp',
-    type: 'none',
-    host: '',
-    path: '',
+    type: transport.vmessType || 'none',
+    host: transport.host,
+    path: transport.vmessPath,
     tls: security === 'tls' ? 'tls' : '',
     sni: '',
   };
@@ -1451,17 +1452,25 @@ function buildVlessShareLink(
   client: InboundClient,
   options: ShareLinkBuildOptions,
 ): string {
+  const settings = parseInboundSettings(inbound);
   const stream = parseInboundStreamSettings(inbound);
+  const security = resolveShareSecurity(stream, options.forceTls);
+  const network = stream.network || 'tcp';
   const params = new URLSearchParams();
-  params.set('encryption', 'none');
-  appendSecurityParams(params, stream, resolveShareSecurity(stream, options.forceTls), options);
-  params.set('type', stream.network || 'tcp');
-  if (client.flow) {
+  params.set('encryption', stringValue(settings.encryption).trim() || 'none');
+  appendSecurityParams(params, stream, security, options);
+  params.set('type', network);
+  appendTransportParams(params, stream);
+  if (
+    client.flow &&
+    (network === 'tcp' || network === 'raw') &&
+    (security === 'tls' || security === 'reality')
+  ) {
     params.set('flow', client.flow);
   }
 
   const label = encodeURIComponent(shareLinkRemark(inbound, client, options));
-  return `vless://${client.id}@${shareLinkAddress(inbound, options)}:${shareLinkPort(
+  return `vless://${client.id}@${formatUriHost(shareLinkAddress(inbound, options))}:${shareLinkPort(
     inbound,
     options,
   )}?${params.toString()}#${label}`;
@@ -1480,11 +1489,11 @@ function buildTrojanShareLink(
   const params = new URLSearchParams();
   appendSecurityParams(params, stream, resolveShareSecurity(stream, options.forceTls), options);
   params.set('type', stream.network || 'tcp');
+  appendTransportParams(params, stream);
 
   const label = encodeURIComponent(shareLinkRemark(inbound, client, options));
-  return `trojan://${encodeURIComponent(client.password)}@${shareLinkAddress(
-    inbound,
-    options,
+  return `trojan://${encodeURIComponent(client.password)}@${formatUriHost(
+    shareLinkAddress(inbound, options),
   )}:${shareLinkPort(inbound, options)}?${params.toString()}#${label}`;
 }
 
@@ -1511,7 +1520,7 @@ function buildShadowsocksShareLink(
 
   const label = encodeURIComponent(shareLinkRemark(inbound, client, options));
   const userInfo = base64UrlUtf8(passwordParts.join(':'));
-  return `ss://${userInfo}@${shareLinkAddress(inbound, options)}:${shareLinkPort(
+  return `ss://${userInfo}@${formatUriHost(shareLinkAddress(inbound, options))}:${shareLinkPort(
     inbound,
     options,
   )}${shadowsocksTlsQuery(inbound, options)}#${label}`;
@@ -1530,7 +1539,7 @@ function buildSingleUserShadowsocksShareLink(
 
   const label = encodeURIComponent(shareLinkRemark(inbound, undefined, options));
   const userInfo = base64UrlUtf8(`${method}:${serverPassword}`);
-  return `ss://${userInfo}@${shareLinkAddress(inbound, options)}:${shareLinkPort(
+  return `ss://${userInfo}@${formatUriHost(shareLinkAddress(inbound, options))}:${shareLinkPort(
     inbound,
     options,
   )}${shadowsocksTlsQuery(inbound, options)}#${label}`;
@@ -1566,9 +1575,8 @@ function buildHysteriaShareLink(
   appendHysteriaFinalMaskParams(params, stream.finalmask);
 
   const label = encodeURIComponent(shareLinkRemark(inbound, client, options));
-  return `hysteria2://${encodeURIComponent(client.auth)}@${shareLinkAddress(
-    inbound,
-    options,
+  return `hysteria2://${encodeURIComponent(client.auth)}@${formatUriHost(
+    shareLinkAddress(inbound, options),
   )}:${shareLinkPort(inbound, options)}?${params.toString()}#${label}`;
 }
 
@@ -1590,7 +1598,10 @@ function buildWireguardShareLink(
   }
 
   const url = new URL(
-    `wireguard://${shareLinkAddress(inbound, options)}:${shareLinkPort(inbound, options)}`,
+    `wireguard://${formatUriHost(shareLinkAddress(inbound, options))}:${shareLinkPort(
+      inbound,
+      options,
+    )}`,
   );
   url.username = client.privateKey;
   url.searchParams.set('publickey', serverPublicKey);
@@ -1654,7 +1665,7 @@ function buildProxyAccountShareLink(inbound: Inbound, account: ProxyAccount): st
     inbound.remark ||
     inbound.tag ||
     `inbound-${inbound.port}`;
-  return `${scheme}://${auth}${shareLinkAddress(inbound, {})}:${shareLinkPort(
+  return `${scheme}://${auth}${formatUriHost(shareLinkAddress(inbound, {}))}:${shareLinkPort(
     inbound,
     {},
   )}#${encodeURIComponent(remark)}`;
@@ -1716,6 +1727,121 @@ function formatShareRemark(inbound: Inbound, clientEmail = '', proxyRemark = '')
 
 function shareLinkAddress(inbound: Inbound, options: ShareLinkBuildOptions): string {
   return options.address || resolveInboundHost(inbound);
+}
+
+function formatUriHost(host: string): string {
+  const trimmed = host.trim();
+  if (!trimmed) {
+    return '';
+  }
+  if (trimmed.includes(':') && !trimmed.startsWith('[') && !trimmed.endsWith(']')) {
+    return `[${trimmed}]`;
+  }
+  return trimmed;
+}
+
+interface TransportShareFields {
+  path: string;
+  host: string;
+  headerType: string;
+  serviceName: string;
+  authority: string;
+  mode: string;
+  seed: string;
+  vmessType: string;
+  vmessPath: string;
+}
+
+function extractTransportShareFields(stream: InboundStreamSettings): TransportShareFields {
+  const network = (stream.network || 'tcp').toLowerCase();
+  const empty: TransportShareFields = {
+    path: '',
+    host: '',
+    headerType: '',
+    serviceName: '',
+    authority: '',
+    mode: '',
+    seed: '',
+    vmessType: 'none',
+    vmessPath: '',
+  };
+
+  if (network === 'ws') {
+    const ws = asRecord(stream.wsSettings);
+    const headers = asRecord(ws.headers);
+    const path = stringValue(ws.path) || '/';
+    const host = stringValue(ws.host) || stringValue(headers.Host);
+    return { ...empty, path, host, vmessPath: path };
+  }
+
+  if (network === 'httpupgrade') {
+    const httpupgrade = asRecord(stream.httpupgradeSettings);
+    const headers = asRecord(httpupgrade.headers);
+    const path = stringValue(httpupgrade.path) || '/';
+    const host = stringValue(httpupgrade.host) || stringValue(headers.Host);
+    return { ...empty, path, host, vmessPath: path };
+  }
+
+  if (network === 'xhttp') {
+    const xhttp = asRecord(stream.xhttpSettings);
+    const path = stringValue(xhttp.path) || '/';
+    const host = stringValue(xhttp.host);
+    const mode = stringValue(xhttp.mode);
+    return { ...empty, path, host, mode, vmessPath: path };
+  }
+
+  if (network === 'grpc') {
+    const grpc = asRecord(stream.grpcSettings);
+    const serviceName = stringValue(grpc.serviceName);
+    const authority = stringValue(grpc.authority);
+    const multi = Boolean(grpc.multiMode);
+    return {
+      ...empty,
+      serviceName,
+      authority,
+      mode: multi ? 'multi' : '',
+      host: authority,
+      vmessType: multi ? 'multi' : 'gun',
+      vmessPath: serviceName,
+    };
+  }
+
+  if (network === 'kcp') {
+    const kcp = asRecord(stream.kcpSettings);
+    const headerType = stringValue(asRecord(kcp.header).type) || 'none';
+    const seed = stringValue(kcp.seed);
+    return { ...empty, headerType, seed, vmessType: headerType, vmessPath: seed };
+  }
+
+  const tcp = asRecord(stream.tcpSettings || stream.rawSettings);
+  const header = asRecord(tcp.header);
+  if (stringValue(header.type) === 'http') {
+    const request = asRecord(header.request);
+    const headers = asRecord(request.headers);
+    const host = firstValue(headers.Host);
+    const path = firstValue(request.path);
+    return {
+      ...empty,
+      headerType: 'http',
+      host,
+      path,
+      vmessType: 'http',
+      vmessPath: path,
+    };
+  }
+
+  return empty;
+}
+
+function appendTransportParams(params: URLSearchParams, stream: InboundStreamSettings) {
+  const fields = extractTransportShareFields(stream);
+  setParamIfPresent(params, 'path', fields.path);
+  setParamIfPresent(params, 'host', fields.host);
+  setParamIfPresent(params, 'headerType', fields.headerType);
+  setParamIfPresent(params, 'serviceName', fields.serviceName);
+  setParamIfPresent(params, 'authority', fields.authority);
+  setParamIfPresent(params, 'mode', fields.mode);
+  setParamIfPresent(params, 'seed', fields.seed);
 }
 
 function shareLinkPort(inbound: Inbound, options: ShareLinkBuildOptions): number {
@@ -2222,9 +2348,19 @@ function normalizeAllowedIp(value: string): string {
 
 function randomLowerToken(length: number): string {
   const alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  const max = Math.floor(256 / alphabet.length) * alphabet.length;
   let token = '';
-  for (let index = 0; index < length; index += 1) {
-    token += alphabet[Math.floor(Math.random() * alphabet.length)];
+  while (token.length < length) {
+    const pool = randomBytes(Math.max(16, (length - token.length) * 2));
+    for (const byte of pool) {
+      if (byte >= max) {
+        continue;
+      }
+      token += alphabet[byte % alphabet.length];
+      if (token.length === length) {
+        break;
+      }
+    }
   }
   return token;
 }
@@ -2233,11 +2369,11 @@ function randomUuid(): string {
   if (crypto.randomUUID) {
     return crypto.randomUUID();
   }
-  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (token) => {
-    const value = Math.floor(Math.random() * 16);
-    const digit = token === 'x' ? value : (value & 0x3) | 0x8;
-    return digit.toString(16);
-  });
+  const bytes = randomBytes(16);
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 function appendSubscriptionId(base: string, subId: string): string {

@@ -25,14 +25,15 @@ func init() {
 	gob.Register(model.User{})
 }
 
-// SetLoginUser stores the authenticated user in the session.
-// The user object is serialized and stored for subsequent requests.
+// SetLoginUser stores the authenticated user in the session without exposing the password hash.
 func SetLoginUser(c *gin.Context, user *model.User) {
 	if user == nil {
 		return
 	}
+	stored := *user
+	stored.Password = ""
 	s := sessions.Default(c)
-	s.Set(loginUserKey, *user)
+	s.Set(loginUserKey, stored)
 }
 
 // RegenerateCSRFToken creates a fresh per-session token after login.

@@ -18,6 +18,7 @@ plans/
 │   └── ui-first-xray-stable-multi-core-roadmap.md
 ├── 02-architecture/
 │   ├── backend-multi-core-architecture-plan.md
+│   ├── clash-ai-anti-leak-engine-plan.md
 │   └── protocol-capability-completion-plan.md
 ├── 03-ui-design/
 │   └── multi-core-ui-design-plan.md

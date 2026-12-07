@@ -27,6 +27,7 @@ test('settings view uses form sections for each settings workflow', () => {
     'Public Links',
     'Recommended Client Links',
     'Announce and Routing',
+    'AI Anti-Leak Policy',
     'JSON Formats',
     'Bot Flags',
     'Bot Connection',
@@ -154,4 +155,24 @@ test('panel proxy configuration distinguishes SOCKS5 and SOCKS5H DNS behavior', 
   assert.match(source, /v-model:value="panelProxyScheme"/);
   assert.match(source, /v-model:value="panelProxyAddress"/);
   assert.match(source, /function updatePanelProxyScheme\(scheme: PanelProxyScheme\)/);
+});
+
+test('settings view exposes clash ai anti-leak policy bindings and defaults', () => {
+  for (const binding of [
+    'settings.subClashAiPolicyMode',
+    'settings.subClashAiGroupType',
+    'settings.subClashAiResidentialOnly',
+    'settings.subClashAiBlockQuic',
+    'settings.subClashDnsFollowAiGroup',
+    'settings.subClashAiExtraRules',
+    'settings.subClashRuleProviderBase',
+  ]) {
+    assert.match(source, new RegExp(escapeRegExp(binding)));
+  }
+
+  assert.match(source, /value:\s*'claude-only'/);
+  assert.match(source, /value:\s*'split'/);
+  assert.match(source, /value:\s*'unified'/);
+  assert.match(source, /value:\s*'select'/);
+  assert.match(source, /value:\s*'fallback'/);
 });

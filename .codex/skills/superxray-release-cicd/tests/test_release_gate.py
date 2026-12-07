@@ -330,6 +330,32 @@ class ReleaseMetadataTests(unittest.TestCase):
             gate.failures,
         )
 
+    def test_openapi_generated_metadata_rejects_stale_embedded_ui_json(self) -> None:
+        files = self.openapi_files('{"openapi":"3.1.0","info":{"version":"3.0.8"},"paths":{}}\n')
+        files["web/ui/openapi.json"] = '{"openapi":"3.1.0","info":{"version":"3.0.7"},"paths":{}}\n'
+        gate = self.make_gate(self.make_repo(files))
+        self.install_fake_openapi_export(
+            gate,
+            '{"openapi":"3.1.0","info":{"version":"3.0.8"},"paths":{}}\n',
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "web/ui/openapi.json is stale"):
+            gate.check_openapi_generated_metadata()
+
+    def test_arm64_workflow_rejects_golang_alpine_compile_for_any_go_minor(self) -> None:
+        release_workflow = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(
+            encoding="utf-8"
+        )
+        files = self.workflow_files(release_workflow)
+        files[".github/workflows/test-arm64.yml"] = (
+            "platform linux/arm64\n"
+            "gcc-aarch64-linux-gnu\n"
+            "golang:1.27-alpine\n"
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "emulated arm64 container"):
+            self.make_gate(self.make_repo(files)).check_workflows()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -17,11 +17,13 @@ const (
 )
 
 type SubClashService struct {
-	inboundService service.InboundService
-	SubService     *SubService
-	routingEnabled bool
-	routingRules   string
-	fullTemplate   bool
+	inboundService   service.InboundService
+	SubService       *SubService
+	routingEnabled   bool
+	routingRules     string
+	fullTemplate     bool
+	aiPolicy         ClashAIPolicyOptions
+	xrayTemplateJSON string
 }
 
 type ClashConfig struct {
@@ -34,7 +36,10 @@ type ClashConfig struct {
 }
 
 func NewSubClashService(subService *SubService) *SubClashService {
-	return &SubClashService{SubService: subService}
+	return &SubClashService{
+		SubService: subService,
+		aiPolicy:   defaultClashAIPolicyOptions(),
+	}
 }
 
 func (s *SubClashService) WithRoutingRules(rules string) *SubClashService {
@@ -53,77 +58,89 @@ func (s *SubClashService) WithFullTemplate(enabled bool) *SubClashService {
 	return s
 }
 
-func (s *SubClashService) GetClash(subId string, host string) (string, string, error) {
-	inbounds, err := s.SubService.getInboundsBySubId(subId)
-	if err != nil || len(inbounds) == 0 {
-		return "", "", err
-	}
+// WithAIPolicy configures the multi-platform AI anti-leak strategy engine.
+func (s *SubClashService) WithAIPolicy(opts ClashAIPolicyOptions) *SubClashService {
+	s.aiPolicy = normalizeClashAIPolicyOptions(opts)
+	return s
+}
 
+// WithXrayTemplateJSON supplies the persisted xrayTemplateConfig for read-only
+// residential egress binding discovery during Clash generation and diagnostics.
+func (s *SubClashService) WithXrayTemplateJSON(raw string) *SubClashService {
+	s.xrayTemplateJSON = raw
+	return s
+}
+
+func (s *SubClashService) buildClashEntries(inbounds []*model.Inbound, subId string, host string) ([]clashProxyEntry, xray.ClientTraffic) {
 	var traffic xray.ClientTraffic
 	var clientTraffics []xray.ClientTraffic
-	var proxies []map[string]any
+	var entries []clashProxyEntry
 
 	for _, inbound := range inbounds {
+		if inbound == nil {
+			continue
+		}
+		workingInbound := *inbound
 		if inbound.Protocol == model.WireGuard {
-			if len(inbound.Listen) > 0 && inbound.Listen[0] == '@' {
-				listen, port, streamSettings, err := s.SubService.getFallbackMaster(inbound.Listen, inbound.StreamSettings)
+			if len(workingInbound.Listen) > 0 && workingInbound.Listen[0] == '@' && s.SubService != nil {
+				listen, port, streamSettings, err := s.SubService.getFallbackMaster(workingInbound.Listen, workingInbound.StreamSettings)
 				if err == nil {
-					inbound.Listen = listen
-					inbound.Port = port
-					inbound.StreamSettings = streamSettings
+					workingInbound.Listen = listen
+					workingInbound.Port = port
+					workingInbound.StreamSettings = streamSettings
 				}
 			}
-			peers, err := wireguardPeersBySubID(inbound, subId)
+			peers, err := wireguardPeersBySubID(&workingInbound, subId)
 			if err != nil {
 				logger.Error("SubClashService - WireGuard peers: Unable to get peers from inbound")
 				continue
 			}
 			for _, peer := range peers {
-				if proxy := s.buildWireguardProxy(inbound, peer, host, ""); len(proxy) > 0 {
-					proxies = append(proxies, proxy)
+				if proxy := s.buildWireguardProxy(&workingInbound, peer, host, ""); len(proxy) > 0 {
+					entries = append(entries, clashProxyEntry{Proxy: proxy, Inbound: inbound})
 				}
 			}
 			continue
 		}
-		if isProxyAccountProtocol(inbound.Protocol) {
-			accounts, err := proxyAccountsBySubID(inbound, subId)
+		if isProxyAccountProtocol(workingInbound.Protocol) {
+			accounts, err := proxyAccountsBySubID(&workingInbound, subId)
 			if err != nil {
 				logger.Error("SubClashService - Proxy accounts: Unable to get accounts from inbound")
 				continue
 			}
 			for _, account := range accounts {
-				if proxy := s.buildProxyAccountProxy(inbound, account, host, ""); len(proxy) > 0 {
-					proxies = append(proxies, proxy)
+				if proxy := s.buildProxyAccountProxy(&workingInbound, account, host, ""); len(proxy) > 0 {
+					entries = append(entries, clashProxyEntry{Proxy: proxy, Inbound: inbound})
 				}
 			}
 			continue
 		}
 
-		clients, err := s.inboundService.GetClients(inbound)
+		clients, err := s.inboundService.GetClients(&workingInbound)
 		if err != nil {
 			logger.Error("SubClashService - GetClients: Unable to get clients from inbound")
 		}
 		if clients == nil {
 			continue
 		}
-		if len(inbound.Listen) > 0 && inbound.Listen[0] == '@' {
-			listen, port, streamSettings, err := s.SubService.getFallbackMaster(inbound.Listen, inbound.StreamSettings)
+		if len(workingInbound.Listen) > 0 && workingInbound.Listen[0] == '@' && s.SubService != nil {
+			listen, port, streamSettings, err := s.SubService.getFallbackMaster(workingInbound.Listen, workingInbound.StreamSettings)
 			if err == nil {
-				inbound.Listen = listen
-				inbound.Port = port
-				inbound.StreamSettings = streamSettings
+				workingInbound.Listen = listen
+				workingInbound.Port = port
+				workingInbound.StreamSettings = streamSettings
 			}
 		}
 		for _, client := range clients {
 			if client.Enable && client.SubID == subId {
-				clientTraffics = append(clientTraffics, s.SubService.getClientTraffics(inbound.ClientStats, client.Email))
-				proxies = append(proxies, s.getProxies(inbound, client, host)...)
+				if s.SubService != nil {
+					clientTraffics = append(clientTraffics, s.SubService.getClientTraffics(workingInbound.ClientStats, client.Email))
+				}
+				for _, proxy := range s.getProxies(&workingInbound, client, host) {
+					entries = append(entries, clashProxyEntry{Proxy: proxy, Inbound: inbound})
+				}
 			}
 		}
-	}
-
-	if len(proxies) == 0 {
-		return "", "", nil
 	}
 
 	for index, clientTraffic := range clientTraffics {
@@ -148,7 +165,21 @@ func (s *SubClashService) GetClash(subId string, host string) (string, string, e
 		}
 	}
 
-	config := s.buildClashConfig(proxies)
+	return entries, traffic
+}
+
+func (s *SubClashService) GetClash(subId string, host string) (string, string, error) {
+	inbounds, err := s.SubService.getInboundsBySubId(subId)
+	if err != nil || len(inbounds) == 0 {
+		return "", "", err
+	}
+
+	entries, traffic := s.buildClashEntries(inbounds, subId, host)
+	if len(entries) == 0 {
+		return "", "", nil
+	}
+
+	config := s.buildClashConfigFromEntries(entries)
 
 	finalYAML, err := marshalClashYAML(config)
 	if err != nil {
@@ -184,6 +215,13 @@ func (s *SubClashService) buildClashRules() []string {
 // buildFullClashRules keeps user exceptions first, then node addresses, LAN,
 // DNS resolver paths and the shared rule sets. MATCH is generated once at the end.
 func (s *SubClashService) buildFullClashRules(nodeRules []string) []string {
+	return s.buildFullClashRulesWithDNSGroup(nodeRules, "PROXY")
+}
+
+func (s *SubClashService) buildFullClashRulesWithDNSGroup(nodeRules []string, dnsGroup string) []string {
+	if strings.TrimSpace(dnsGroup) == "" {
+		dnsGroup = "PROXY"
+	}
 	rules := make([]string, 0, len(nodeRules)+32)
 	rules = append(rules, s.clashUserExceptionRules()...)
 	rules = append(rules, nodeRules...)
@@ -195,8 +233,8 @@ func (s *SubClashService) buildFullClashRules(nodeRules []string) []string {
 		"IP-CIDR,169.254.0.0/16,DIRECT,no-resolve",
 		"IP-CIDR6,fc00::/7,DIRECT,no-resolve",
 		"IP-CIDR6,::1/128,DIRECT,no-resolve",
-		"IP-CIDR,1.1.1.1/32,PROXY,no-resolve",
-		"IP-CIDR,1.0.0.1/32,PROXY,no-resolve",
+		"IP-CIDR,1.1.1.1/32,"+dnsGroup+",no-resolve",
+		"IP-CIDR,1.0.0.1/32,"+dnsGroup+",no-resolve",
 		"IP-CIDR,223.5.5.5/32,DIRECT,no-resolve",
 		"IP-CIDR,223.6.6.6/32,DIRECT,no-resolve",
 		"IP-CIDR,119.29.29.29/32,DIRECT,no-resolve",
@@ -275,8 +313,24 @@ func clashNodeAddressExceptions(proxies []map[string]any) ([]string, []string) {
 }
 
 func clashFullTemplateDNS(nodeDomains []string) map[string]any {
+	return clashFullTemplateDNSWithPolicy(nodeDomains, "", nil)
+}
+
+func clashFullTemplateDNSWithPolicy(nodeDomains []string, aiDNSGroup string, aiMatchers []aiRuleMatcher) map[string]any {
 	fakeIPFilter := []string{"rule-set:sr-private", "*.local", "*.lan"}
 	fakeIPFilter = append(fakeIPFilter, nodeDomains...)
+	nameserverPolicy := map[string]any{
+		"rule-set:sr-private": []string{"system"},
+	}
+	if strings.TrimSpace(aiDNSGroup) != "" && len(aiMatchers) > 0 {
+		aiResolvers := []string{
+			"https://1.1.1.1/dns-query#" + aiDNSGroup,
+			"https://1.0.0.1/dns-query#" + aiDNSGroup,
+		}
+		for _, pattern := range aiDomainPolicyPatterns(aiMatchers) {
+			nameserverPolicy[pattern] = aiResolvers
+		}
+	}
 	return map[string]any{
 		"enable":                          true,
 		"enhanced-mode":                   "fake-ip",
@@ -287,26 +341,37 @@ func clashFullTemplateDNS(nodeDomains []string) map[string]any {
 		"direct-nameserver":               []string{"https://223.5.5.5/dns-query", "https://223.6.6.6/dns-query"},
 		"direct-nameserver-follow-policy": true,
 		"nameserver":                      []string{"https://1.1.1.1/dns-query", "https://1.0.0.1/dns-query"},
-		"nameserver-policy":               map[string]any{"rule-set:sr-private": []string{"system"}},
+		"nameserver-policy":               nameserverPolicy,
 		"fake-ip-filter":                  fakeIPFilter,
 	}
 }
 
 func clashFullTemplateRuleProviders() map[string]any {
+	return clashFullTemplateRuleProvidersWithBase(clashFullTemplateProviderBase)
+}
+
+func clashFullTemplateRuleProvidersWithBase(baseURL string) map[string]any {
+	base := strings.TrimSpace(baseURL)
+	if base == "" {
+		base = clashFullTemplateProviderBase
+	}
+	if !strings.HasSuffix(base, "/") {
+		base += "/"
+	}
 	return map[string]any{
-		"sr-private": clashFullTemplateRuleProvider("private.yaml", "domain"),
-		"sr-reject":  clashFullTemplateRuleProvider("reject.yaml", "domain"),
-		"sr-proxy":   clashFullTemplateRuleProvider("proxy.yaml", "domain"),
-		"sr-direct":  clashFullTemplateRuleProvider("direct.yaml", "domain"),
-		"sr-cn-ip":   clashFullTemplateRuleProvider("cn-ip.yaml", "ipcidr"),
+		"sr-private": clashFullTemplateRuleProvider(base, "private.yaml", "domain"),
+		"sr-reject":  clashFullTemplateRuleProvider(base, "reject.yaml", "domain"),
+		"sr-proxy":   clashFullTemplateRuleProvider(base, "proxy.yaml", "domain"),
+		"sr-direct":  clashFullTemplateRuleProvider(base, "direct.yaml", "domain"),
+		"sr-cn-ip":   clashFullTemplateRuleProvider(base, "cn-ip.yaml", "ipcidr"),
 	}
 }
 
-func clashFullTemplateRuleProvider(file string, behavior string) map[string]any {
+func clashFullTemplateRuleProvider(base string, file string, behavior string) map[string]any {
 	return map[string]any{
 		"type":     "http",
 		"behavior": behavior,
-		"url":      clashFullTemplateProviderBase + file,
+		"url":      base + file,
 		"interval": clashFullTemplateProviderInterval,
 		"proxy":    "PROXY",
 	}
@@ -330,7 +395,7 @@ func (s *SubClashService) getProxies(inbound *model.Inbound, client model.Client
 	if !ok || len(externalProxies) == 0 {
 		externalProxies = []any{map[string]any{
 			"forceTls": "same",
-			"dest":     host,
+			"dest":     resolveTargetAddress(inbound.Listen, host),
 			"port":     float64(inbound.Port),
 			"remark":   "",
 		}}
@@ -361,6 +426,26 @@ func (s *SubClashService) getProxies(inbound *model.Inbound, client model.Client
 				delete(workingStream, "realitySettings")
 			}
 		}
+		if fingerprint, ok := entry.Raw["fingerprint"].(string); ok && strings.TrimSpace(fingerprint) != "" {
+			switch workingStream["security"] {
+			case "tls":
+				tlsSettings, _ := workingStream["tlsSettings"].(map[string]any)
+				tlsCopy := cloneMap(tlsSettings)
+				if tlsCopy == nil {
+					tlsCopy = map[string]any{}
+				}
+				tlsCopy["fingerprint"] = fingerprint
+				workingStream["tlsSettings"] = tlsCopy
+			case "reality":
+				realitySettings, _ := workingStream["realitySettings"].(map[string]any)
+				realityCopy := cloneMap(realitySettings)
+				if realityCopy == nil {
+					realityCopy = map[string]any{}
+				}
+				realityCopy["fingerprint"] = fingerprint
+				workingStream["realitySettings"] = realityCopy
+			}
+		}
 
 		proxy := s.buildProxy(&workingInbound, client, workingStream, entry.Remark)
 		if len(proxy) > 0 {
@@ -386,6 +471,7 @@ func (s *SubClashService) buildProxy(inbound *model.Inbound, client model.Client
 	}
 
 	network, _ := stream["network"].(string)
+	security, _ := stream["security"].(string)
 
 	switch inbound.Protocol {
 	case model.VMESS:
@@ -400,7 +486,7 @@ func (s *SubClashService) buildProxy(inbound *model.Inbound, client model.Client
 	case model.VLESS:
 		proxy["type"] = "vless"
 		proxy["uuid"] = client.ID
-		if client.Flow != "" && network == "tcp" {
+		if client.Flow != "" && network == "tcp" && (security == "tls" || security == "reality") {
 			proxy["flow"] = client.Flow
 		}
 		var inboundSettings map[string]any
@@ -440,7 +526,6 @@ func (s *SubClashService) buildProxy(inbound *model.Inbound, client model.Client
 		return nil
 	}
 
-	security, _ := stream["security"].(string)
 	if !s.applySecurity(proxy, security, stream) {
 		return nil
 	}
@@ -691,6 +776,12 @@ func (s *SubClashService) applySecurity(proxy map[string]any, security string, s
 			if fingerprint, ok := tlsSettings["fingerprint"].(string); ok && fingerprint != "" {
 				proxy["client-fingerprint"] = fingerprint
 			}
+			if alpn := clashStringSlice(tlsSettings["alpn"]); len(alpn) > 0 {
+				proxy["alpn"] = alpn
+			}
+			if insecure, ok := tlsSettings["allowInsecure"].(bool); ok && insecure {
+				proxy["skip-cert-verify"] = true
+			}
 		}
 		return true
 	case "reality":
@@ -759,13 +850,43 @@ func (s *SubClashService) streamData(stream string) map[string]any {
 	return streamSettings
 }
 
+func clashStringSlice(raw any) []string {
+	switch v := raw.(type) {
+	case []string:
+		var out []string
+		for _, s := range v {
+			if trimmed := strings.TrimSpace(s); trimmed != "" {
+				out = append(out, trimmed)
+			}
+		}
+		return out
+	case []any:
+		var out []string
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				if trimmed := strings.TrimSpace(s); trimmed != "" {
+					out = append(out, trimmed)
+				}
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
 func (s *SubClashService) tlsData(tData map[string]any) map[string]any {
-	tlsData := make(map[string]any, 1)
+	tlsData := make(map[string]any, 4)
 	tlsClientSettings, _ := tData["settings"].(map[string]any)
 	tlsData["serverName"] = tData["serverName"]
 	tlsData["alpn"] = tData["alpn"]
 	if fingerprint, ok := tlsClientSettings["fingerprint"].(string); ok {
 		tlsData["fingerprint"] = fingerprint
+	}
+	if insecure, ok := tData["allowInsecure"].(bool); ok && insecure {
+		tlsData["allowInsecure"] = true
+	} else if insecure, ok := tlsClientSettings["allowInsecure"].(bool); ok && insecure {
+		tlsData["allowInsecure"] = true
 	}
 	return tlsData
 }

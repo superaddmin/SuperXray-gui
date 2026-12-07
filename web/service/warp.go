@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"time"
 
@@ -100,9 +101,13 @@ func (s *WarpService) GetWarpConfig() (string, error) {
 		return "", err
 	}
 
-	url := fmt.Sprintf("https://api.cloudflareclient.com/v0a2158/reg/%s", warpData["device_id"])
+	deviceID := warpData["device_id"]
+	if deviceID == "" {
+		return "", common.NewError("missing WARP device id")
+	}
+	reqURL := fmt.Sprintf("https://api.cloudflareclient.com/v0a2158/reg/%s", url.PathEscape(deviceID))
 
-	req, err := http.NewRequest("GET", url, nil)
+	req, err := http.NewRequest("GET", reqURL, nil)
 	if err != nil {
 		return "", err
 	}
@@ -207,13 +212,17 @@ func (s *WarpService) SetWarpLicense(license string) (string, error) {
 		return "", err
 	}
 
-	url := fmt.Sprintf("https://api.cloudflareclient.com/v0a2158/reg/%s/account", warpData["device_id"])
+	deviceID := warpData["device_id"]
+	if deviceID == "" {
+		return "", common.NewError("missing WARP device id")
+	}
+	reqURL := fmt.Sprintf("https://api.cloudflareclient.com/v0a2158/reg/%s/account", url.PathEscape(deviceID))
 	data, err := buildWarpLicensePayload(license)
 	if err != nil {
 		return "", err
 	}
 
-	req, err := http.NewRequest("PUT", url, bytes.NewBuffer(data))
+	req, err := http.NewRequest("PUT", reqURL, bytes.NewBuffer(data))
 	if err != nil {
 		return "", err
 	}
@@ -233,14 +242,22 @@ func (s *WarpService) SetWarpLicense(license string) (string, error) {
 	}
 
 	var response map[string]any
-	err = json.Unmarshal(body, &response)
-	if err != nil {
+	if err = json.Unmarshal(body, &response); err != nil {
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return "", common.NewErrorf("WARP API error: %s", resp.Status)
+		}
 		return "", err
 	}
 	if response["success"] == false {
-		errorArr, _ := response["errors"].([]any)
-		errorObj := errorArr[0].(map[string]any)
-		return "", common.NewError(errorObj["code"], errorObj["message"])
+		if errorArr, ok := response["errors"].([]any); ok && len(errorArr) > 0 {
+			if errorObj, ok := errorArr[0].(map[string]any); ok {
+				return "", common.NewError(errorObj["code"], errorObj["message"])
+			}
+		}
+		return "", common.NewErrorf("WARP API request failed: %s", resp.Status)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", common.NewErrorf("WARP API error: %s", resp.Status)
 	}
 
 	warpData["license_key"] = license

@@ -339,6 +339,13 @@
             </AButton>
           </ASpace>
         </template>
+        <AAlert
+          class="residential-linkage-alert"
+          :type="residentialClashLinkageSummary.alertType"
+          show-icon
+          :message="residentialClashLinkageSummary.headline"
+          :description="residentialClashLinkageSummary.detail"
+        />
         <ATable
           :columns="residentialIpColumns"
           :data-source="residentialIpRows"
@@ -374,7 +381,7 @@
       </FormSection>
     </ACard>
 
-    <ACard id="xray-protocol-tools" class="work-panel" :bordered="false">
+    <ACard class="work-panel" :bordered="false">
       <FormSection eyebrow="Structured" title="Outbounds">
         <template #actions>
           <AButton type="primary" @click="openOutboundModal()">
@@ -415,7 +422,7 @@
       </FormSection>
     </ACard>
 
-    <ACard id="xray-dns-policy" class="work-panel" :bordered="false">
+    <ACard class="work-panel" :bordered="false">
       <FormSection eyebrow="Structured" title="Routing Rules">
         <template #actions>
           <AButton type="primary" @click="openRoutingRuleModal()">
@@ -594,7 +601,7 @@
       </FormSection>
     </ACard>
 
-    <ACard class="work-panel" :bordered="false">
+    <ACard id="xray-protocol-tools" class="work-panel" :bordered="false">
       <FormSection eyebrow="Structured" title="Protocol Tools">
         <template #actions>
           <AButton @click="generateProtocolToolOutput">
@@ -659,7 +666,7 @@
             <div class="form-grid">
               <AFormItem label="Tunnel Mode">
                 <ASelect
-                  v-model:value="protocolTool.combo"
+                  v-model:value="protocolTool.argoMode"
                   :options="[
                     { label: 'Quick', value: 'quick' },
                     { label: 'Fixed', value: 'fixed' },
@@ -669,10 +676,10 @@
               <AFormItem label="Origin URL">
                 <AInput v-model:value="protocolTool.originUrl" />
               </AFormItem>
-              <AFormItem v-if="protocolTool.combo === 'fixed'" label="Tunnel Name">
+              <AFormItem v-if="protocolTool.argoMode === 'fixed'" label="Tunnel Name">
                 <AInput v-model:value="protocolTool.tunnelName" />
               </AFormItem>
-              <AFormItem v-if="protocolTool.combo === 'fixed'" label="Tunnel Token">
+              <AFormItem v-if="protocolTool.argoMode === 'fixed'" label="Tunnel Token">
                 <AInput v-model:value="protocolTool.token" />
               </AFormItem>
             </div>
@@ -767,7 +774,7 @@
       </FormSection>
     </ACard>
 
-    <ACard class="work-panel" :bordered="false">
+    <ACard id="xray-dns-policy" class="work-panel" :bordered="false">
       <FormSection eyebrow="Structured" title="DNS Policy">
         <template #actions>
           <AButton type="primary" @click="applyDnsPolicyChanges">Apply DNS Policy</AButton>
@@ -1159,7 +1166,7 @@ import {
   Table as ATable,
   message,
 } from 'ant-design-vue';
-import { computed, onMounted, reactive, ref, shallowRef } from 'vue';
+import { computed, onMounted, onUnmounted, reactive, ref, shallowRef } from 'vue';
 
 import {
   getXrayVersions,
@@ -1302,6 +1309,7 @@ const protocolToolLastResult = ref<
 >(null);
 const protocolTool = reactive({
   combo: 'vless-reality-vision',
+  argoMode: 'quick' as 'quick' | 'fixed',
   server: 'example.com',
   port: 443,
   uuid: '11111111-1111-4111-8111-111111111111',
@@ -1566,6 +1574,60 @@ const balancerRows = computed(() => getBalancerRows(parsedConfig.value));
 const hasAiResidentialBalancer = computed(() =>
   balancerRows.value.some((row) => row.tag === AI_RESIDENTIAL_BALANCER_TAG),
 );
+const residentialClashLinkageSummary = computed(() => {
+  const residentialCount = residentialIpRows.value.length;
+  const routedCount = residentialIpRows.value.filter((row) => row.routed).length;
+  const placeholderTags = outboundsFromConfig.value
+    .filter((outbound) => {
+      const protocol =
+        typeof outbound.protocol === 'string' ? outbound.protocol.trim().toLowerCase() : '';
+      const tag = typeof outbound.tag === 'string' ? outbound.tag.trim() : '';
+      const hasMvpMarker = '_gatewayEgressMvp' in outbound;
+      const isGatewayTag = ['openai-egress', 'anthropic-egress', 'gemini-egress'].includes(
+        tag.toLowerCase(),
+      );
+      return (hasMvpMarker || isGatewayTag) && (protocol === '' || protocol === 'freedom');
+    })
+    .map((outbound) => (typeof outbound.tag === 'string' ? outbound.tag.trim() : ''))
+    .filter(Boolean);
+  const aiBalancer = balancerRows.value.find((row) => row.tag === AI_RESIDENTIAL_BALANCER_TAG);
+  const balancerFailClosed = aiBalancer?.fallbackTag === 'blocked';
+
+  const parts = [
+    `Residential SOCKS outbounds: ${residentialCount} (${routedCount} bound to AI routing)`,
+    hasAiResidentialBalancer.value
+      ? balancerFailClosed
+        ? 'Balancer ai-residential: fail-closed (fallbackTag=blocked)'
+        : 'Balancer ai-residential: present (set fallbackTag=blocked to prevent leakage)'
+      : 'Balancer ai-residential: not configured',
+  ];
+  if (placeholderTags.length > 0) {
+    parts.push(
+      `Unreplaced freedom placeholders: ${placeholderTags.join(', ')} (Clash will not classify them as residential)`,
+    );
+  }
+  if (configChanged.value) {
+    parts.push('Unsaved changes pending Save & Restart');
+  }
+
+  let alertType: 'success' | 'warning' | 'info' = 'info';
+  if (placeholderTags.length > 0 || (hasAiResidentialBalancer.value && !balancerFailClosed)) {
+    alertType = 'warning';
+  } else if (residentialCount > 0 && hasAiResidentialBalancer.value && balancerFailClosed) {
+    alertType = 'success';
+  }
+
+  return {
+    alertType,
+    headline:
+      alertType === 'success'
+        ? 'Clash & Xray residential egress linkage active'
+        : alertType === 'warning'
+          ? 'Clash & Xray residential linkage needs attention'
+          : 'Clash & Xray residential egress status',
+    detail: parts.join(' · '),
+  };
+});
 const reverseRows = computed(() => getReverseRows(parsedConfig.value));
 const gatewayEgressNetworkError = computed(() => {
   try {
@@ -1714,15 +1776,31 @@ function createObservatoryForm(): ObservatoryForm {
   };
 }
 
+function requireParsedTemplateObject(): JsonObject | null {
+  const current = parsedConfig.value;
+  if (!isJsonObject(current)) {
+    const detail = 'Xray template is not a valid JSON object';
+    error.value = detail;
+    void message.error(detail);
+    return null;
+  }
+  return current;
+}
+
 function applyTemplateConfig(nextTemplate: JsonObject) {
   const formatted = JSON.stringify(nextTemplate, null, 2);
   configText.value = formatted;
+  error.value = '';
   syncStructuredFormsFromConfig(nextTemplate);
 }
 
 function applyGatewayEgressMvp() {
+  const current = requireParsedTemplateObject();
+  if (!current) {
+    return;
+  }
   try {
-    const merged = mergeGatewayEgressMvpConfig(parsedConfig.value, gatewayEgressNetwork);
+    const merged = mergeGatewayEgressMvpConfig(current, gatewayEgressNetwork);
     applyTemplateConfig(merged);
     void message.success('Gateway egress MVP config generated. Review and save the Xray template.');
   } catch (caught) {
@@ -1920,10 +1998,19 @@ function openReverseModal(index?: number) {
 }
 
 function submitOutboundModal() {
-  const current = parsedConfig.value;
-  const next = upsertOutbound(current, editingOutboundIndex.value, outboundEditor);
-  applyTemplateConfig(next);
-  outboundModalOpen.value = false;
+  const current = requireParsedTemplateObject();
+  if (!current) {
+    return;
+  }
+  try {
+    const next = upsertOutbound(current, editingOutboundIndex.value, outboundEditor);
+    applyTemplateConfig(next);
+    outboundModalOpen.value = false;
+  } catch (caught) {
+    const detail = caught instanceof Error ? caught.message : 'Invalid outbound JSON';
+    error.value = detail;
+    void message.error(detail);
+  }
 }
 
 function submitResidentialIpModal() {
@@ -1931,19 +2018,33 @@ function submitResidentialIpModal() {
     error.value = 'Residential IP tag and server are required';
     return;
   }
-  const next = upsertResidentialIpOutbound(
-    parsedConfig.value,
-    editingResidentialIpOutboundIndex.value,
-    residentialIpEditor,
-  );
-  applyTemplateConfig(next);
-  residentialIpModalOpen.value = false;
-  void message.success('Residential IP saved to template');
+  const current = requireParsedTemplateObject();
+  if (!current) {
+    return;
+  }
+  try {
+    const next = upsertResidentialIpOutbound(
+      current,
+      editingResidentialIpOutboundIndex.value,
+      residentialIpEditor,
+    );
+    applyTemplateConfig(next);
+    residentialIpModalOpen.value = false;
+    void message.success('Residential IP saved to template');
+  } catch (caught) {
+    const detail = caught instanceof Error ? caught.message : 'Failed to save residential IP';
+    error.value = detail;
+    void message.error(detail);
+  }
 }
 
 function applyAiResidentialRoutingChanges() {
+  const current = requireParsedTemplateObject();
+  if (!current) {
+    return;
+  }
   try {
-    const next = applyAiResidentialRouting(parsedConfig.value);
+    const next = applyAiResidentialRouting(current);
     applyTemplateConfig(next);
     void message.success('AI residential routing updated');
   } catch (caught) {
@@ -1979,38 +2080,83 @@ async function testResidentialIpOutbound(index: number) {
 }
 
 function submitRoutingRuleModal() {
-  const current = parsedConfig.value;
-  const next = upsertRoutingRule(current, editingRoutingRuleIndex.value, routingRuleEditor);
-  applyTemplateConfig(next);
-  routingRuleModalOpen.value = false;
+  const current = requireParsedTemplateObject();
+  if (!current) {
+    return;
+  }
+  try {
+    const next = upsertRoutingRule(current, editingRoutingRuleIndex.value, routingRuleEditor);
+    applyTemplateConfig(next);
+    routingRuleModalOpen.value = false;
+  } catch (caught) {
+    const detail = caught instanceof Error ? caught.message : 'Invalid routing rule JSON';
+    error.value = detail;
+    void message.error(detail);
+  }
 }
 
 function submitDnsServerModal() {
-  const current = parsedConfig.value;
-  const next = upsertDnsServer(current, editingDnsServerIndex.value, dnsServerEditor);
-  applyTemplateConfig(next);
-  dnsServerModalOpen.value = false;
+  const current = requireParsedTemplateObject();
+  if (!current) {
+    return;
+  }
+  try {
+    const next = upsertDnsServer(current, editingDnsServerIndex.value, dnsServerEditor);
+    applyTemplateConfig(next);
+    dnsServerModalOpen.value = false;
+  } catch (caught) {
+    const detail = caught instanceof Error ? caught.message : 'Invalid DNS server JSON';
+    error.value = detail;
+    void message.error(detail);
+  }
 }
 
 function submitFakeDnsModal() {
-  const current = parsedConfig.value;
-  const next = upsertFakeDns(current, editingFakeDnsIndex.value, fakeDnsEditor);
-  applyTemplateConfig(next);
-  fakeDnsModalOpen.value = false;
+  const current = requireParsedTemplateObject();
+  if (!current) {
+    return;
+  }
+  try {
+    const next = upsertFakeDns(current, editingFakeDnsIndex.value, fakeDnsEditor);
+    applyTemplateConfig(next);
+    fakeDnsModalOpen.value = false;
+  } catch (caught) {
+    const detail = caught instanceof Error ? caught.message : 'Invalid FakeDNS configuration';
+    error.value = detail;
+    void message.error(detail);
+  }
 }
 
 function submitBalancerModal() {
-  const current = parsedConfig.value;
-  const next = upsertBalancer(current, editingBalancerIndex.value, balancerEditor);
-  applyTemplateConfig(next);
-  balancerModalOpen.value = false;
+  const current = requireParsedTemplateObject();
+  if (!current) {
+    return;
+  }
+  try {
+    const next = upsertBalancer(current, editingBalancerIndex.value, balancerEditor);
+    applyTemplateConfig(next);
+    balancerModalOpen.value = false;
+  } catch (caught) {
+    const detail = caught instanceof Error ? caught.message : 'Invalid balancer configuration';
+    error.value = detail;
+    void message.error(detail);
+  }
 }
 
 function submitReverseModal() {
-  const current = parsedConfig.value;
-  const next = upsertReverse(current, editingReverseIndex.value, reverseEditor);
-  applyTemplateConfig(next);
-  reverseModalOpen.value = false;
+  const current = requireParsedTemplateObject();
+  if (!current) {
+    return;
+  }
+  try {
+    const next = upsertReverse(current, editingReverseIndex.value, reverseEditor);
+    applyTemplateConfig(next);
+    reverseModalOpen.value = false;
+  } catch (caught) {
+    const detail = caught instanceof Error ? caught.message : 'Invalid reverse configuration';
+    error.value = detail;
+    void message.error(detail);
+  }
 }
 
 function setFirstOutbound(index: number) {
@@ -2044,7 +2190,9 @@ function confirmDeleteOutbound(index: number) {
     title: 'Delete outbound?',
     okButtonProps: { danger: true },
     onOk: () => {
-      applyTemplateConfig(deleteOutboundAt(parsedConfig.value, index));
+      const current = requireParsedTemplateObject();
+      if (!current) return;
+      applyTemplateConfig(deleteOutboundAt(current, index));
     },
   });
 }
@@ -2054,7 +2202,9 @@ function confirmDeleteRoutingRule(index: number) {
     title: 'Delete routing rule?',
     okButtonProps: { danger: true },
     onOk: () => {
-      applyTemplateConfig(deleteRoutingRuleAt(parsedConfig.value, index));
+      const current = requireParsedTemplateObject();
+      if (!current) return;
+      applyTemplateConfig(deleteRoutingRuleAt(current, index));
     },
   });
 }
@@ -2064,7 +2214,9 @@ function confirmDeleteDnsServer(index: number) {
     title: 'Delete DNS server?',
     okButtonProps: { danger: true },
     onOk: () => {
-      applyTemplateConfig(deleteDnsServerAt(parsedConfig.value, index));
+      const current = requireParsedTemplateObject();
+      if (!current) return;
+      applyTemplateConfig(deleteDnsServerAt(current, index));
     },
   });
 }
@@ -2074,7 +2226,9 @@ function confirmDeleteFakeDns(index: number) {
     title: 'Delete FakeDNS pool?',
     okButtonProps: { danger: true },
     onOk: () => {
-      applyTemplateConfig(deleteFakeDnsAt(parsedConfig.value, index));
+      const current = requireParsedTemplateObject();
+      if (!current) return;
+      applyTemplateConfig(deleteFakeDnsAt(current, index));
     },
   });
 }
@@ -2084,7 +2238,9 @@ function confirmDeleteBalancer(index: number) {
     title: 'Delete balancer?',
     okButtonProps: { danger: true },
     onOk: () => {
-      applyTemplateConfig(deleteBalancerAt(parsedConfig.value, index));
+      const current = requireParsedTemplateObject();
+      if (!current) return;
+      applyTemplateConfig(deleteBalancerAt(current, index));
     },
   });
 }
@@ -2094,7 +2250,9 @@ function confirmDeleteReverse(index: number) {
     title: 'Delete reverse entry?',
     okButtonProps: { danger: true },
     onOk: () => {
-      applyTemplateConfig(deleteReverseAt(parsedConfig.value, index));
+      const current = requireParsedTemplateObject();
+      if (!current) return;
+      applyTemplateConfig(deleteReverseAt(current, index));
     },
   });
 }
@@ -2102,7 +2260,7 @@ function confirmDeleteReverse(index: number) {
 function generateProtocolToolOutput() {
   if (protocolToolMode.value === 'argo') {
     const result = generateProtocolToolArgo({
-      mode: protocolTool.combo === 'fixed' ? 'fixed' : 'quick',
+      mode: protocolTool.argoMode === 'fixed' ? 'fixed' : 'quick',
       originUrl: protocolTool.originUrl,
       tunnelName: protocolTool.tunnelName,
       token: protocolTool.token,
@@ -2141,12 +2299,16 @@ function applyProtocolToolOutbound() {
   if (!result?.saveToXray || !result.clientOutbound) {
     return;
   }
+  const current = requireParsedTemplateObject();
+  if (!current) {
+    return;
+  }
   const outbound = parseJson(result.clientOutbound);
   if (!isJsonObject(outbound)) {
     error.value = 'Generated outbound is not valid JSON';
     return;
   }
-  const next = upsertOutbound(parsedConfig.value, null, {
+  const next = upsertOutbound(current, null, {
     tag: String(outbound.tag || protocolTool.tag || 'proxy'),
     protocol: String(outbound.protocol || 'freedom'),
     sendThrough: String(outbound.sendThrough || ''),
@@ -2188,9 +2350,13 @@ async function applyWarpMatrix() {
     return;
   }
 
+  const current = requireParsedTemplateObject();
+  if (!current) {
+    return;
+  }
   try {
     const next = applyWarpMatrixToTemplate(
-      parsedConfig.value,
+      current,
       warpBaseSettings.value,
       warpMatrixSelected.value.length > 0 ? warpMatrixSelected.value : ['warp'],
     );
@@ -2202,25 +2368,41 @@ async function applyWarpMatrix() {
 }
 
 function applyDnsPresetOption(presetData: string[]) {
-  const next = applyDnsPreset(parsedConfig.value, presetData);
+  const current = requireParsedTemplateObject();
+  if (!current) {
+    return;
+  }
+  const next = applyDnsPreset(current, presetData);
   applyTemplateConfig(next);
   void message.success('DNS preset installed');
 }
 
 function applyDnsPolicyChanges() {
-  const next = applyDnsPolicyForm(parsedConfig.value, dnsPolicyForm);
+  const current = requireParsedTemplateObject();
+  if (!current) {
+    return;
+  }
+  const next = applyDnsPolicyForm(current, dnsPolicyForm);
   applyTemplateConfig(next);
   void message.success('DNS policy updated');
 }
 
 function applyRuntimePolicyChanges() {
-  const next = applyRuntimePolicyForm(parsedConfig.value, runtimePolicyForm);
+  const current = requireParsedTemplateObject();
+  if (!current) {
+    return;
+  }
+  const next = applyRuntimePolicyForm(current, runtimePolicyForm);
   applyTemplateConfig(next);
   void message.success('Runtime policy updated');
 }
 
 function applyObservatoryChanges() {
-  const next = applyObservatoryForm(parsedConfig.value, observatoryForm);
+  const current = requireParsedTemplateObject();
+  if (!current) {
+    return;
+  }
+  const next = applyObservatoryForm(current, observatoryForm);
   applyTemplateConfig(next);
   void message.success('Observatory updated');
 }
@@ -2440,7 +2622,7 @@ async function resetTraffic(tag: string) {
 }
 
 async function runProviderData(target: 'nord' | 'nord-countries' | 'warp' | 'warp-config') {
-  providerAction.value = `${target}-data`;
+  providerAction.value = target === 'warp' || target === 'nord' ? `${target}-data` : target;
   outboundToolResult.value = '';
   try {
     const result =
@@ -2511,5 +2693,9 @@ onMounted(() => {
   serverStore.connectRealtime();
   void refreshRuntime();
   void refreshConfig();
+});
+
+onUnmounted(() => {
+  serverStore.disconnectRealtime();
 });
 </script>

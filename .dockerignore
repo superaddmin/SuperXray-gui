@@ -46,7 +46,16 @@ id_ed25519
 # Logs, reports, and test artifacts
 *.log
 logs/
-docs/private-ops/
+db/
+docs/
+plans/
+media/
+tests/
+frontend/
+scripts/
+.github/
+.vscode/
+.screenshots/
 output/
 .reports/
 playwright-report/
@@ -60,7 +69,6 @@ bin/
 dist/
 release/
 node_modules/
-frontend/node_modules/
 __pycache__/
 *.pyc
 *.tsbuildinfo

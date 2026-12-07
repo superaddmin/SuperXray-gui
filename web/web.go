@@ -4,6 +4,8 @@ package web
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"crypto/tls"
 	"embed"
 	"errors"
@@ -138,7 +140,9 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 	}
 	engine.Use(gzip.Gzip(gzip.DefaultCompression))
 
-	store := cookie.NewStore(secret)
+	authKey := deriveSessionKey(secret, "superxray-session-auth")
+	encKey := deriveSessionKey(secret, "superxray-session-enc")
+	store := cookie.NewStore(authKey, encKey)
 	// Configure default session cookie options, including expiration (MaxAge)
 	sessionOptions := sessions.Options{
 		Path:     basePath,
@@ -147,8 +151,10 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 	}
 	certFileForCookie, _ := s.settingService.GetCertFile()
 	keyFileForCookie, _ := s.settingService.GetKeyFile()
-	if certFileForCookie != "" && keyFileForCookie != "" {
-		sessionOptions.Secure = true
+	if certFileForCookie != "" || keyFileForCookie != "" {
+		if _, tlsErr := tls.LoadX509KeyPair(certFileForCookie, keyFileForCookie); tlsErr == nil {
+			sessionOptions.Secure = true
+		}
 	}
 	if sessionMaxAge, err := s.settingService.GetSessionMaxAge(); err == nil && sessionMaxAge > 0 {
 		sessionOptions.MaxAge = sessionMaxAge * 60 // minutes -> seconds
@@ -157,6 +163,11 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 	engine.Use(sessions.Sessions("SuperXray", store))
 	engine.Use(func(c *gin.Context) {
 		c.Set("base_path", basePath)
+		if !sessionOptions.Secure && trustedproxy.Scheme(c) == "https" {
+			opts := sessionOptions
+			opts.Secure = true
+			sessions.Default(c).Options(opts)
+		}
 	})
 
 	// init i18n
@@ -256,9 +267,15 @@ func (s *Server) startTask() {
 	})
 
 	go func() {
-		time.Sleep(time.Second * 5)
-		// Statistics every 10 seconds, start the delay for 5 seconds for the first time, and staggered with the time to restart xray
-		addCronJob("@every 10s", job.NewXrayTrafficJob())
+		timer := time.NewTimer(time.Second * 5)
+		defer timer.Stop()
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-timer.C:
+			// Statistics every 10 seconds, start the delay for 5 seconds for the first time, and staggered with the time to restart xray
+			addCronJob("@every 10s", job.NewXrayTrafficJob())
+		}
 	}()
 
 	// check client ips from log file every 10 sec
@@ -369,10 +386,11 @@ func (s *Server) Start() (err error) {
 	if certFile != "" || keyFile != "" {
 		cert, err := tls.LoadX509KeyPair(certFile, keyFile)
 		if err == nil {
+			webDomain, _ := s.settingService.GetWebDomain()
 			c := &tls.Config{
 				Certificates: []tls.Certificate{cert},
 			}
-			listener = network.NewAutoHttpsListener(listener)
+			listener = network.NewAutoHttpsListenerWithDomain(listener, webDomain)
 			listener = tls.NewListener(listener, c)
 			logger.Info("Web server running HTTPS on", listener.Addr())
 		} else {
@@ -412,7 +430,12 @@ func (s *Server) Stop() error {
 		logger.Warning("Failed to stop Xray:", err)
 	}
 	if s.cron != nil {
-		s.cron.Stop()
+		cronCtx := s.cron.Stop()
+		select {
+		case <-cronCtx.Done():
+		case <-time.After(5 * time.Second):
+			logger.Warning("Timed out waiting for running cron jobs to stop")
+		}
 	}
 	if s.tgbotService.IsRunning() {
 		s.tgbotService.Stop()
@@ -454,4 +477,10 @@ func (s *Server) GetWSHub() any {
 
 func (s *Server) RestartXray() error {
 	return s.xrayService.RestartXray(true)
+}
+
+func deriveSessionKey(secret []byte, label string) []byte {
+	mac := hmac.New(sha256.New, secret)
+	_, _ = mac.Write([]byte(label))
+	return mac.Sum(nil)
 }

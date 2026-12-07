@@ -1824,6 +1824,20 @@ components:
           type: boolean
         subClashFullTemplateEnable:
           type: boolean
+        subClashAiPolicyMode:
+          type: string
+        subClashAiGroupType:
+          type: string
+        subClashAiResidentialOnly:
+          type: boolean
+        subClashAiBlockQuic:
+          type: boolean
+        subClashDnsFollowAiGroup:
+          type: boolean
+        subClashAiExtraRules:
+          type: string
+        subClashRuleProviderBase:
+          type: string
         subClashPath:
           type: string
         subClashURI:
