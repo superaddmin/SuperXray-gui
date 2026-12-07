@@ -263,6 +263,72 @@ func TestSUBControllerHotReloadConcurrency(t *testing.T) {
 	}
 }
 
+func TestClashClaudeDedicatedDomainsAndExtraRulesDeduplication(t *testing.T) {
+	proxies := []map[string]any{
+		{"name": "res-us", "type": "socks5", "server": "node1.example.com", "port": 1080, "udp": true},
+	}
+
+	svc := NewSubClashService(&SubService{}).
+		WithFullTemplate(true).
+		WithAIPolicy(ClashAIPolicyOptions{
+			Mode:             entity.ClashAIPolicyModeSplit,
+			GroupType:        entity.ClashAIGroupTypeSelect,
+			BlockQuic:        true,
+			DnsFollowAiGroup: true,
+			// Simulate upgrading an already-configured panel that still stores these 6 rules in ExtraRules.
+			ExtraRules: strings.Join([]string{
+				"claude:DOMAIN-SUFFIX,clau.de",
+				"claude:DOMAIN-SUFFIX,claudemcpclient.com",
+				"claude:DOMAIN-SUFFIX,claudemcpcontent.com",
+				"claude:DOMAIN,anthropic.auth0.com",
+				"claude:DOMAIN,anthropic.com.cdn.cloudflare.net",
+				"claude:DOMAIN,servd-anthropic-website.b-cdn.net",
+			}, "\n"),
+		})
+
+	cfg := svc.buildClashConfig(proxies)
+
+	dedicated := []struct {
+		ruleType string
+		domain   string
+		dnsKey   string
+	}{
+		{"DOMAIN-SUFFIX", "clau.de", "+.clau.de"},
+		{"DOMAIN-SUFFIX", "claudemcpclient.com", "+.claudemcpclient.com"},
+		{"DOMAIN-SUFFIX", "claudemcpcontent.com", "+.claudemcpcontent.com"},
+		{"DOMAIN", "anthropic.auth0.com", "anthropic.auth0.com"},
+		{"DOMAIN", "anthropic.com.cdn.cloudflare.net", "anthropic.com.cdn.cloudflare.net"},
+		{"DOMAIN", "servd-anthropic-website.b-cdn.net", "servd-anthropic-website.b-cdn.net"},
+	}
+
+	nsPolicy, _ := cfg.DNS["nameserver-policy"].(map[string]any)
+	for _, item := range dedicated {
+		routeRule := item.ruleType + "," + item.domain + ",CLAUDE"
+		quicRule := fmt.Sprintf("AND,((NETWORK,UDP),(DST-PORT,443),(%s,%s)),REJECT", item.ruleType, item.domain)
+
+		routeCount := 0
+		for _, r := range cfg.Rules {
+			if r == routeRule {
+				routeCount++
+			}
+		}
+		if routeCount != 1 {
+			t.Fatalf("rule %q count = %d, want 1 (must deduplicate ExtraRules overlap)", routeRule, routeCount)
+		}
+		if !slices.Contains(cfg.Rules, quicRule) {
+			t.Fatalf("missing QUIC reject rule %q", quicRule)
+		}
+		if rawResolvers, ok := nsPolicy[item.dnsKey]; !ok {
+			t.Fatalf("missing nameserver-policy key %q", item.dnsKey)
+		} else {
+			encoded, _ := yaml.Marshal(rawResolvers)
+			if !strings.Contains(string(encoded), "#AI-DNS") {
+				t.Fatalf("nameserver-policy[%q] = %s, want #AI-DNS", item.dnsKey, encoded)
+			}
+		}
+	}
+}
+
 func groupMapByName(t *testing.T, proxyGroups []map[string]any) map[string]map[string]any {
 	t.Helper()
 	out := make(map[string]map[string]any, len(proxyGroups))

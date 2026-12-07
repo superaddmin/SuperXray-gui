@@ -3,6 +3,14 @@ DOMAIN-SUFFIX,claude.ai
 DOMAIN-SUFFIX,claude.com
 DOMAIN-SUFFIX,anthropic.com
 DOMAIN-SUFFIX,claudeusercontent.com
+DOMAIN-SUFFIX,clau.de
+DOMAIN-SUFFIX,claudemcpclient.com
+DOMAIN-SUFFIX,claudemcpcontent.com
+
+# Dedicated Anthropic auth & CDN endpoints (no shared-vendor wildcards).
+DOMAIN,anthropic.auth0.com
+DOMAIN,anthropic.com.cdn.cloudflare.net
+DOMAIN,servd-anthropic-website.b-cdn.net
 
 # Confirmed Desktop / Code telemetry hosts. Do not route entire shared vendors.
 DOMAIN,o1158394.ingest.us.sentry.io
