@@ -135,7 +135,12 @@ async function requestLegacy<T>(
   const mergedOptions = { ...defaultOptions, ...options };
   try {
     const response = await apiClient.request<LegacyResponse<T>>(config);
-    return unwrapLegacyResponse(response.data, normalizeEndpoint(config.url || ''));
+    const result = unwrapLegacyResponse(response.data, normalizeEndpoint(config.url || ''));
+    const token = response.headers['x-csrf-token'];
+    if (typeof token === 'string' && token) {
+      runtimeConfig.csrfToken = token;
+    }
+    return result;
   } catch (error) {
     const apiError = toApiError(error, config.url || '');
     handleApiError(apiError, mergedOptions);

@@ -63,6 +63,15 @@ test('settings view keeps all critical action flows', () => {
   }
 });
 
+test('panel requests use the CSRF token returned after a credential update', () => {
+  const client = readFileSync('frontend/src/api/request.ts', 'utf8');
+  assert.match(client, /config\.headers\.set\('X-CSRF-Token', runtimeConfig\.csrfToken\)/);
+  assert.match(
+    client,
+    /response\.headers\['x-csrf-token'\][\s\S]*?runtimeConfig\.csrfToken = token/,
+  );
+});
+
 test('settings view keeps representative field bindings from every tab', () => {
   for (const binding of [
     'settings.webListen',

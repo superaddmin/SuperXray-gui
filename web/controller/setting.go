@@ -118,9 +118,10 @@ func (a *SettingController) updateUser(c *gin.Context) {
 		dbUser.Username = form.NewUsername
 		dbUser.Password = ""
 		session.SetLoginUser(c, dbUser)
-		session.RegenerateCSRFToken(c)
-		if saveErr := sessions.Default(c).Save(); saveErr != nil {
-			err = saveErr
+		token := session.RegenerateCSRFToken(c)
+		if err = sessions.Default(c).Save(); err == nil {
+			c.Header("Cache-Control", "no-store")
+			c.Header("X-CSRF-Token", token)
 		}
 	}
 	jsonMsg(c, I18nWeb(c, "pages.settings.toasts.modifyUser"), err)
