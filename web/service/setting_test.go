@@ -293,3 +293,27 @@ func TestSettingServiceClashAIPolicyValidationAndDefaults(t *testing.T) {
 		t.Fatal("UpdateAllSetting accepted invalid SubClashAiPolicyMode")
 	}
 }
+
+func TestDefaultXrayTemplateOmitsDeprecatedFreedomNoises(t *testing.T) {
+	cfgAny, err := (&SettingService{}).GetDefaultXrayConfig()
+	if err != nil {
+		t.Fatalf("GetDefaultXrayConfig failed: %v", err)
+	}
+	cfg, ok := cfgAny.(map[string]any)
+	if !ok {
+		t.Fatalf("GetDefaultXrayConfig returned %T, want map[string]any", cfgAny)
+	}
+	outbounds, _ := cfg["outbounds"].([]any)
+	if len(outbounds) == 0 {
+		t.Fatal("default xray config has no outbounds")
+	}
+	for _, rawOb := range outbounds {
+		ob, _ := rawOb.(map[string]any)
+		if ob["protocol"] == "freedom" {
+			settings, _ := ob["settings"].(map[string]any)
+			if _, exists := settings["noises"]; exists {
+				t.Fatalf("freedom outbound %v still contains deprecated noises field", ob["tag"])
+			}
+		}
+	}
+}
