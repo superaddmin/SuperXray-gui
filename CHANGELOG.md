@@ -9,6 +9,7 @@
 ### Added
 
 - Clash/Mihomo 订阅可为 Claude、OpenAI、Gemini 和 Antigravity 分别设置代理组，也可共用一组。默认沿用仅为 Claude 分组的策略。完整模板支持专用 DNS 和可选的 QUIC 阻断，订阅诊断可查看分组成员、住宅出口和待重启的 Xray 模板。
+- Claude 分组新增 `clau.de`、两个 MCP 域名以及三个专用认证和 CDN 主机。升级时，已配置的相同自定义规则只生成一次。
 - Linux amd64 和 arm64 发布包随附 `SHA256SUMS`，可在安装前校验下载文件。
 
 ### Fixed
