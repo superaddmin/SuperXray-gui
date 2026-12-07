@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: SuperXray Panel API
-  version: 3.7.7
+  version: 3.7.8
   x-source-audit-date: '2026-10-23'
   description: |
     Machine-readable contract for the Vue panel API implemented by the local Go/Gin backend.
@@ -1044,7 +1044,16 @@ paths:
           csrfToken: []
       responses:
         '200':
-          $ref: '#/components/responses/LegacyMsg'
+          description: Legacy response envelope. A successful credential change rotates the session CSRF token.
+          headers:
+            X-CSRF-Token:
+              description: Use this token with the updated session cookie on subsequent writes.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LegacyResponse'
         '403':
           $ref: '#/components/responses/ForbiddenCSRF'
         '404':

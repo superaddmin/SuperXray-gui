@@ -1,7 +1,7 @@
 # API 接口说明
 
 > **目标读者**：集成开发者 / 前端维护者
-> **适用版本**：`v3.7.7`
+> **适用版本**：`v3.7.8`
 > **源码核对日期**：2026-10-23（静态契约与现有回归测试；部署配置和外部服务需在目标环境验证）
 > **事实来源**：`web/controller/*`、`web/ui.go`、`web/middleware/security.go`、`web/websocket/*`、`sub/*`、`frontend/src/api/*`
 > **相关文档**：[系统架构设计](architecture.md) | [核心模块解析](modules.md) | [部署指南](deployment.md) | [Panel OpenAPI](openapi/panel-api.yaml) | [Versioned API OpenAPI](openapi/api-v1.yaml)
@@ -37,7 +37,7 @@ window.__SUPERXRAY_UI_CONFIG__ = {
   uiBasePath: "/panel/",
   csrfToken: "<session csrf token>",
   cspNonce: "<request nonce>",
-  version: "3.7.7.<asset-hash>"
+  version: "3.7.8.<asset-hash>"
 }
 ```
 
@@ -300,7 +300,7 @@ HTTP 状态码为 `403`。
 
 ### POST `/panel/setting/updateUser`
 
-更新当前登录用户的用户名和密码。
+更新当前登录用户的用户名和密码。成功后，客户端须使用响应头 `X-CSRF-Token` 中的新令牌和更新后的会话 Cookie 提交后续写请求。
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
