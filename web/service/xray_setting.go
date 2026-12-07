@@ -9,6 +9,7 @@ import (
 	"github.com/superaddmin/SuperXray-gui/v2/util/common"
 	"github.com/superaddmin/SuperXray-gui/v2/util/xraycompat"
 	"github.com/superaddmin/SuperXray-gui/v2/xray"
+	"gorm.io/gorm"
 )
 
 // XraySettingService provides business logic for Xray configuration management.
@@ -19,25 +20,58 @@ type XraySettingService struct {
 }
 
 func (s *XraySettingService) SaveXraySetting(newXraySettings string) error {
+	normalized, err := s.validatedTemplate(newXraySettings)
+	if err != nil {
+		return err
+	}
+	if err := s.saveSetting("xrayTemplateConfig", normalized); err != nil {
+		return err
+	}
+	xrayTemplateDirty.Store(true)
+	return nil
+}
+
+// UpdateXraySetting saves the validated template and outbound test URL together.
+func (s *XraySettingService) UpdateXraySetting(template, testURL string) error {
+	if testURL == "" {
+		testURL = defaultValueMap["xrayOutboundTestUrl"]
+	} else {
+		validated, err := ValidatePublicHTTPURL(testURL)
+		if err != nil {
+			return err
+		}
+		testURL = validated
+	}
+	normalized, err := s.validatedTemplate(template)
+	if err != nil {
+		return err
+	}
+	err = database.GetDB().Transaction(func(tx *gorm.DB) error {
+		settings := database.NewRepositories(tx).Settings
+		if err := settings.Save("xrayTemplateConfig", normalized); err != nil {
+			return err
+		}
+		return settings.Save("xrayOutboundTestUrl", testURL)
+	})
+	if err != nil {
+		return err
+	}
+	BumpSettingsRevision()
+	xrayTemplateDirty.Store(true)
+	return nil
+}
+
+func (s *XraySettingService) validatedTemplate(raw string) (string, error) {
 	// The frontend round-trips the whole getXraySetting response back
 	// through the textarea, so if it has ever received a wrapped
 	// payload (see UnwrapXrayTemplateConfig) it sends that same wrapper
 	// back here. Strip it before validation/storage, otherwise we save
 	// garbage the next read can't recover from without this same call.
-	newXraySettings = UnwrapXrayTemplateConfig(newXraySettings)
-	normalized, _, err := xraycompat.NormalizeConfig(newXraySettings)
+	normalized, _, err := xraycompat.NormalizeConfig(UnwrapXrayTemplateConfig(raw))
 	if err != nil {
-		return err
+		return "", err
 	}
-	newXraySettings = normalized
-	if err := s.CheckXrayConfig(newXraySettings); err != nil {
-		return err
-	}
-	if err := s.SettingService.saveSetting("xrayTemplateConfig", newXraySettings); err != nil {
-		return err
-	}
-	xrayTemplateDirty.Store(true)
-	return nil
+	return normalized, s.CheckXrayConfig(normalized)
 }
 
 func (s *XraySettingService) CheckXrayConfig(XrayTemplateConfig string) error {

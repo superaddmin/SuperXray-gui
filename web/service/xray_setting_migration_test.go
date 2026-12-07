@@ -6,9 +6,64 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/superaddmin/SuperXray-gui/v2/database"
 	"github.com/superaddmin/SuperXray-gui/v2/xray"
 	"github.com/xtls/xray-core/infra/conf"
 )
+
+func TestUpdateXraySettingCommitsTemplateAndURLTogether(t *testing.T) {
+	setupSettingServiceTestDB(t)
+	s := &XraySettingService{validateConfig: func(*xray.Config) error { return nil }}
+	const original = `{"outbounds":[{"protocol":"freedom","tag":"original"}]}`
+	const candidate = `{"outbounds":[{"protocol":"freedom","tag":"candidate"}]}`
+	const originalURL = "https://1.1.1.1/test"
+	wasDirty := xrayTemplateDirty.Load()
+	t.Cleanup(func() { xrayTemplateDirty.Store(wasDirty) })
+	if err := s.UpdateXraySetting(original, originalURL); err != nil {
+		t.Fatal(err)
+	}
+	xrayTemplateDirty.Store(false)
+	revision := SettingsRevision()
+	assertUnchanged := func() {
+		t.Helper()
+		if template, err := s.GetXrayConfigTemplate(); err != nil || template != original {
+			t.Fatalf("stored template = %q, err = %v", template, err)
+		}
+		if url, err := s.GetXrayOutboundTestUrl(); err != nil || url != originalURL {
+			t.Fatalf("stored test URL = %q, err = %v", url, err)
+		}
+		if SettingsRevision() != revision || xrayTemplateDirty.Load() {
+			t.Fatal("failed update announced a settings change")
+		}
+	}
+	if err := s.UpdateXraySetting(candidate, "invalid"); err == nil {
+		t.Fatal("accepted an invalid test URL")
+	}
+	assertUnchanged()
+	if err := database.GetDB().Exec(`CREATE TRIGGER reject_test_url BEFORE UPDATE ON settings
+		WHEN NEW.key = 'xrayOutboundTestUrl' BEGIN SELECT RAISE(ABORT, 'test URL write failed'); END`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateXraySetting(candidate, ""); err == nil || !strings.Contains(err.Error(), "test URL write failed") {
+		t.Fatalf("expected test URL write failure, got %v", err)
+	}
+	assertUnchanged()
+	if err := database.GetDB().Exec("DROP TRIGGER reject_test_url").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateXraySetting(candidate, ""); err != nil {
+		t.Fatal(err)
+	}
+	if template, err := s.GetXrayConfigTemplate(); err != nil || template != candidate {
+		t.Fatalf("updated template = %q, err = %v", template, err)
+	}
+	if url, err := s.GetXrayOutboundTestUrl(); err != nil || url != defaultValueMap["xrayOutboundTestUrl"] {
+		t.Fatalf("default test URL = %q, err = %v", url, err)
+	}
+	if SettingsRevision() == revision || !xrayTemplateDirty.Load() {
+		t.Fatal("successful update did not announce a settings change")
+	}
+}
 
 func TestSaveXrayTemplateValidatesBeforePersisting(t *testing.T) {
 	setupSettingServiceTestDB(t)
