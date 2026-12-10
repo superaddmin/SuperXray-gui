@@ -8,11 +8,16 @@ import type {
   XrayCommandResult,
   XraySettingPayload,
   XraySettingUpdateForm,
+  XrayTemplateStatus,
 } from '@/types/xray';
 
 export async function getXraySetting(options?: ApiRequestOptions): Promise<XraySettingPayload> {
   const raw = await postForm<string>(legacyEndpoints.xray.setting, {}, options);
   return parseXraySettingPayload(raw);
+}
+
+export function getXrayTemplateStatus(options?: ApiRequestOptions): Promise<XrayTemplateStatus> {
+  return getJson<XrayTemplateStatus>(legacyEndpoints.xray.templateStatus, options);
 }
 
 export function updateXraySetting(

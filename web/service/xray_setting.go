@@ -19,16 +19,51 @@ type XraySettingService struct {
 	validateConfig func(*xray.Config) error
 }
 
+// EditorSettings reads both values from one committed database snapshot.
+func (s *XraySettingService) EditorSettings() (template, testURL string, err error) {
+	err = s.ReadSettings(map[string]*string{"xrayTemplateConfig": &template, "xrayOutboundTestUrl": &testURL}, nil)
+	if err == nil && testURL == "" {
+		testURL = defaultValueMap["xrayOutboundTestUrl"]
+	}
+	return
+}
+
 func (s *XraySettingService) SaveXraySetting(newXraySettings string) error {
 	normalized, err := s.validatedTemplate(newXraySettings)
 	if err != nil {
 		return err
 	}
+	lock.Lock()
+	defer lock.Unlock()
+	return s.storeValidatedTemplate(normalized)
+}
+
+func (s *XraySettingService) storeValidatedTemplate(normalized string) error {
 	if err := s.saveSetting("xrayTemplateConfig", normalized); err != nil {
 		return err
 	}
-	xrayTemplateDirty.Store(true)
+	xrayTemplateDirty.Store(templateApplicationState(normalized) != "applied")
 	return nil
+}
+
+// RepairWrappedTemplate serves historical response wrappers as editable JSON.
+// A validated repair must never overwrite a template saved since the read.
+func (s *XraySettingService) RepairWrappedTemplate(stored string) string {
+	unwrapped := UnwrapXrayTemplateConfig(stored)
+	if unwrapped == stored {
+		return stored
+	}
+	normalized, err := s.validatedTemplate(unwrapped)
+	if err != nil {
+		return unwrapped
+	}
+	lock.Lock()
+	defer lock.Unlock()
+	current, err := s.GetXrayConfigTemplate()
+	if err == nil && current == stored && s.storeValidatedTemplate(normalized) == nil {
+		return normalized
+	}
+	return unwrapped
 }
 
 // UpdateXraySetting saves the validated template and outbound test URL together.
@@ -46,6 +81,9 @@ func (s *XraySettingService) UpdateXraySetting(template, testURL string) error {
 	if err != nil {
 		return err
 	}
+	// Serialize the committed template and dirty flag with successful starts.
+	lock.Lock()
+	defer lock.Unlock()
 	err = database.GetDB().Transaction(func(tx *gorm.DB) error {
 		settings := database.NewRepositories(tx).Settings
 		if err := settings.Save("xrayTemplateConfig", normalized); err != nil {
@@ -57,7 +95,7 @@ func (s *XraySettingService) UpdateXraySetting(template, testURL string) error {
 		return err
 	}
 	BumpSettingsRevision()
-	xrayTemplateDirty.Store(true)
+	xrayTemplateDirty.Store(templateApplicationState(normalized) != "applied")
 	return nil
 }
 

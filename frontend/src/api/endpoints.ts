@@ -64,6 +64,7 @@ export const legacyEndpoints = {
   },
   xray: {
     setting: 'panel/api/xray/',
+    templateStatus: 'panel/api/xray/templateStatus',
     update: 'panel/api/xray/update',
     result: 'panel/api/xray/getXrayResult',
     outboundsTraffic: 'panel/api/xray/getOutboundsTraffic',

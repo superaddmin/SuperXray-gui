@@ -2996,7 +2996,7 @@
     },
     "/panel/api/xray/": {
       "post": {
-        "description": "obj is a JSON-encoded string containing xraySetting (an object), inboundTags (an array), and outboundTestUrl.",
+        "description": "obj is a JSON-encoded string containing xraySetting (an object), inboundTags (an array), outboundTestUrl, and templateStatus (state and revision).",
         "operationId": "getXraySetting",
         "responses": {
           "200": {
@@ -3150,6 +3150,29 @@
         ]
       }
     },
+    "/panel/api/xray/templateStatus": {
+      "get": {
+        "description": "On success, obj.state is applied when the running core loaded the saved template, pending when it is stopped or runs a different template, and unknown when its template cannot be identified. obj.revision is an opaque identifier for the saved editor values, including the outbound test URL.",
+        "operationId": "getXrayTemplateStatus",
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/LegacyMsg"
+          },
+          "404": {
+            "$ref": "#/components/responses/AuthNotFound"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Compare the saved Xray template with the managed process.",
+        "tags": [
+          "Xray"
+        ]
+      }
+    },
     "/panel/api/xray/testOutbound": {
       "post": {
         "operationId": "testOutbound",
@@ -3181,7 +3204,7 @@
     },
     "/panel/api/xray/update": {
       "post": {
-        "description": "Unwraps legacy response envelopes, normalizes compatible fields, and validates the effective template plus enabled inbounds with the installed Xray. Failed validation leaves the template unchanged. Restart is separate. The test URL is saved after the template in a separate write whose error is currently not propagated.",
+        "description": "Validates the outbound test URL, normalizes the template, and checks the effective configuration with the installed Xray. Saves the template and test URL in one transaction. Validation or persistence errors preserve both previous values. Applying the configuration to the running core requires a separate restart.",
         "operationId": "updateXraySetting",
         "requestBody": {
           "$ref": "#/components/requestBodies/XrayUpdateForm"

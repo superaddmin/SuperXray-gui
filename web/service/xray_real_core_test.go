@@ -49,7 +49,7 @@ func TestRealXrayRestartPreservesWorkingRuntime(t *testing.T) {
 	isolatedRealCore(t)
 	setupInboundServiceTestDB(t)
 	previousManual := isManuallyStopped.Load()
-	setXrayProcess(nil)
+	setXrayProcess(nil, "")
 	service := &XrayService{}
 	t.Cleanup(func() {
 		if service.IsXrayRunning() {
@@ -77,9 +77,37 @@ func TestRealXrayRestartPreservesWorkingRuntime(t *testing.T) {
 		}
 	}
 	setTemplate(t, template(port, "freedom"))
+	assertState := func(t *testing.T, want string) {
+		t.Helper()
+		saved, err := service.settingService.GetXrayConfigTemplate()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := service.TemplateStatus(saved, "").State; got != want {
+			t.Fatalf("template state = %q, want %q", got, want)
+		}
+	}
+	assertState(t, "pending")
 	if err := service.RestartXray(true); err != nil {
 		t.Fatalf("start baseline core: %v", err)
 	}
+	assertState(t, "applied")
+	t.Run("editor_format_and_test_url_do_not_require_a_restart", func(t *testing.T) {
+		raw := template(port, "freedom")
+		before := service.TemplateStatus(raw, "")
+		settings := &XraySettingService{}
+		if err := settings.UpdateXraySetting("\n"+raw, "https://1.1.1.1/test"); err != nil {
+			t.Fatal(err)
+		}
+		saved, url, err := settings.EditorSettings()
+		if err != nil {
+			t.Fatal(err)
+		}
+		after := service.TemplateStatus(saved, url)
+		if after.State != "applied" || after.Revision == before.Revision || xrayTemplateDirty.Load() {
+			t.Fatalf("formatting and the test URL should affect only the editor revision: %+v", after)
+		}
+	})
 	baseline := currentXrayProcess()
 	baselineJSON, err := os.ReadFile(xray.GetConfigPath())
 	if err != nil {
@@ -104,10 +132,12 @@ func TestRealXrayRestartPreservesWorkingRuntime(t *testing.T) {
 	}
 	t.Run("schema_rejected_before_stop", func(t *testing.T) {
 		setTemplate(t, template(port, "unsupported-fixture-protocol"))
+		assertState(t, "pending")
 		if err := service.RestartXray(true); err == nil || !strings.Contains(err.Error(), "preflight") {
 			t.Fatalf("expected preflight rejection, got %v", err)
 		}
 		assertBaseline(t)
+		assertState(t, "pending")
 	})
 	t.Run("occupied_port_restores_old_runtime", func(t *testing.T) {
 		busy, err := net.Listen("tcp", "127.0.0.1:0")
@@ -120,7 +150,14 @@ func TestRealXrayRestartPreservesWorkingRuntime(t *testing.T) {
 			t.Fatal("port conflict unexpectedly succeeded")
 		}
 		assertBaseline(t)
+		assertState(t, "pending")
 	})
+	setTemplate(t, template(port, "freedom"))
+	assertState(t, "applied")
+	if err := service.StopXray(); err != nil {
+		t.Fatal(err)
+	}
+	assertState(t, "pending")
 }
 
 func TestRealXrayMigratedTransportFixtures(t *testing.T) {

@@ -105,6 +105,33 @@ func TestSaveXrayTemplateValidatesBeforePersisting(t *testing.T) {
 	}
 }
 
+func TestLegacyTemplateRepairPreservesConcurrentSave(t *testing.T) {
+	setupSettingServiceTestDB(t)
+	const original = `{"outbounds":[{"protocol":"freedom","tag":"old"}]}`
+	const wrapper = `{"xraySetting":` + original + `}`
+	const replacement = `{"outbounds":[{"protocol":"freedom","tag":"new"}]}`
+	s := &XraySettingService{validateConfig: func(*xray.Config) error { return nil }}
+	wasDirty := xrayTemplateDirty.Load()
+	t.Cleanup(func() { xrayTemplateDirty.Store(wasDirty) })
+	if err := s.saveSetting("xrayTemplateConfig", wrapper); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.RepairWrappedTemplate(wrapper); got != original {
+		t.Fatalf("repair returned %q", got)
+	}
+	if got, err := s.GetXrayConfigTemplate(); err != nil || got != original {
+		t.Fatal("repair did not persist the unwrapped template", err)
+	}
+	if err := s.UpdateXraySetting(replacement, ""); err != nil {
+		t.Fatal(err)
+	}
+	revision := SettingsRevision()
+	s.RepairWrappedTemplate(wrapper)
+	if got, err := s.GetXrayConfigTemplate(); err != nil || got != replacement || SettingsRevision() != revision {
+		t.Fatal("a stale read modified a newer template", err)
+	}
+}
+
 func TestFreedomRuntimeProjectionPreservesStoredTemplate(t *testing.T) {
 	setupSettingServiceTestDB(t)
 	s := &XraySettingService{}

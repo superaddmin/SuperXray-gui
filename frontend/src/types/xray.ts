@@ -1,9 +1,15 @@
 import type { JsonValue } from './api';
 
+export interface XrayTemplateStatus {
+  state: 'applied' | 'pending' | 'unknown';
+  revision: string;
+}
+
 export interface XraySettingPayload {
   xraySetting: JsonValue;
   inboundTags: JsonValue;
   outboundTestUrl: string;
+  templateStatus?: XrayTemplateStatus;
 }
 
 export interface XraySettingUpdateForm {

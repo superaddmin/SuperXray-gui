@@ -402,6 +402,13 @@ const messages = {
   'xray.outboundTools': { 'zh-CN': '出站工具', 'en-US': 'Outbound Tools' },
   'xray.runtimeControl': { 'zh-CN': 'Xray 运行控制', 'en-US': 'Xray Runtime Control' },
   'xray.status.currentVersion': { 'zh-CN': '当前版本', 'en-US': 'Current Version' },
+  'xray.status.applied': { 'zh-CN': '已应用', 'en-US': 'Applied' },
+  'xray.status.pending': { 'zh-CN': '已保存待应用', 'en-US': 'Saved, pending application' },
+  'xray.status.unknown': { 'zh-CN': '应用状态未知', 'en-US': 'Application state unknown' },
+  'xray.status.changedElsewhere': {
+    'zh-CN': '服务器上的设置已变更。此草稿基于较早的版本。',
+    'en-US': 'The saved settings changed while you were editing this draft.',
+  },
   'xray.status.existingProcess': { 'zh-CN': '现有 Xray 进程', 'en-US': 'Existing Xray process' },
   'xray.status.existingService': { 'zh-CN': '现有 Xray 服务', 'en-US': 'Existing Xray service' },
   'xray.status.invalidJson': { 'zh-CN': 'JSON 无效', 'en-US': 'Invalid JSON' },

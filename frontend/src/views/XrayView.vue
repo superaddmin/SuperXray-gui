@@ -37,10 +37,18 @@
         tone="info"
       />
       <StatusTile
+        role="status"
+        data-testid="xray-template-state"
         :label="translate('common.template', appStore.locale)"
         :value="templateState"
         :hint="configChangedHint"
-        :tone="configChanged ? 'warning' : 'success'"
+        :tone="
+          configChanged || savedTemplateState === 'pending'
+            ? 'warning'
+            : savedTemplateState === 'applied'
+              ? 'success'
+              : 'neutral'
+        "
       />
       <StatusTile
         :label="translate('xray.status.outboundTest', appStore.locale)"
@@ -1178,6 +1186,7 @@ import {
   getOutboundsTraffic,
   getXrayResult,
   getXraySetting,
+  getXrayTemplateStatus,
   resetOutboundsTraffic,
   runNordAction,
   runWarpAction,
@@ -1192,7 +1201,7 @@ import { useAppStore } from '@/stores/app';
 import { useServerStore } from '@/stores/server';
 import type { JsonObject, JsonValue } from '@/types/api';
 import { hasInjectedRuntimeConfig } from '@/types/runtime';
-import type { OutboundTraffic } from '@/types/xray';
+import type { OutboundTraffic, XrayTemplateStatus } from '@/types/xray';
 import { formatBytes, formatCount } from '@/utils/format';
 import type {
   BalancerEditorForm,
@@ -1264,6 +1273,11 @@ const error = ref('');
 const configText = ref('');
 const panelInboundTags = shallowRef<JsonValue>([]);
 const originalConfigText = ref('');
+const loadedRevision = ref('');
+const templateStatus = ref<XrayTemplateStatus | null>(null);
+let templateRequest = 0;
+let activeTemplateProbe = 0;
+let templateTimer: ReturnType<typeof setInterval>;
 const outboundTestUrl = ref('');
 const lifecycleBusy = ref(false);
 const loadingConfig = ref(false);
@@ -1394,16 +1408,32 @@ const configChanged = computed(
     configText.value !== originalConfigText.value ||
     outboundTestUrl.value !== loadedOutboundTestUrl.value,
 );
-const configChangedHint = computed(() =>
-  configChanged.value
-    ? translate('xray.status.unsavedChanges', appStore.locale)
-    : translate('xray.status.legacyCompatible', appStore.locale),
+const savedTemplateState = computed(() =>
+  templateStatus.value?.revision === loadedRevision.value ? templateStatus.value.state : 'unknown',
 );
-const templateState = computed(() =>
-  parsedConfig.value
-    ? translate('xray.status.validJson', appStore.locale)
-    : translate('xray.status.invalidJson', appStore.locale),
-);
+const templateState = computed(() => {
+  if (configChanged.value) return translate('xray.status.unsavedChanges', appStore.locale);
+  if (savedTemplateState.value === 'applied')
+    return translate('xray.status.applied', appStore.locale);
+  if (savedTemplateState.value === 'pending')
+    return translate('xray.status.pending', appStore.locale);
+  return translate('xray.status.unknown', appStore.locale);
+});
+const configChangedHint = computed(() => {
+  if (
+    configChanged.value &&
+    loadedRevision.value &&
+    templateStatus.value &&
+    templateStatus.value.revision !== loadedRevision.value
+  ) {
+    return translate('xray.status.changedElsewhere', appStore.locale);
+  }
+  if (!configText.value) return '';
+  return translate(
+    parsedConfig.value ? 'xray.status.validJson' : 'xray.status.invalidJson',
+    appStore.locale,
+  );
+});
 const runtimeResult = computed(() => {
   const lines = [
     `State: ${status.value?.xray.state || '-'}`,
@@ -1613,7 +1643,13 @@ const residentialClashLinkageSummary = computed(() => {
   let alertType: 'success' | 'warning' | 'info' = 'info';
   if (placeholderTags.length > 0 || (hasAiResidentialBalancer.value && !balancerFailClosed)) {
     alertType = 'warning';
-  } else if (residentialCount > 0 && hasAiResidentialBalancer.value && balancerFailClosed) {
+  } else if (
+    residentialCount > 0 &&
+    hasAiResidentialBalancer.value &&
+    balancerFailClosed &&
+    !configChanged.value &&
+    savedTemplateState.value === 'applied'
+  ) {
     alertType = 'success';
   }
 
@@ -1835,7 +1871,29 @@ function syncStructuredFormsFromConfig(config: JsonValue | null | undefined) {
 }
 
 async function refreshRuntime() {
-  await Promise.all([serverStore.refreshStatus(), refreshXrayResult(), loadOutboundsTraffic()]);
+  await Promise.all([
+    serverStore.refreshStatus(),
+    refreshXrayResult(),
+    loadOutboundsTraffic(),
+    refreshTemplateStatus(),
+  ]);
+}
+
+async function refreshTemplateStatus() {
+  if (!hasInjectedRuntimeConfig() || loadingConfig.value || savingConfig.value) return;
+  const request = ++templateRequest;
+  activeTemplateProbe = request;
+  try {
+    const latest = await getXrayTemplateStatus({ notifyOnError: false });
+    if (request !== templateRequest) return;
+    templateStatus.value = latest;
+    if (!configChanged.value && latest.revision !== loadedRevision.value) await refreshConfig();
+    return templateStatus.value?.state;
+  } catch {
+    if (request === templateRequest) templateStatus.value = null;
+  } finally {
+    if (activeTemplateProbe === request) activeTemplateProbe = 0;
+  }
 }
 
 async function refreshXrayResult() {
@@ -1871,9 +1929,15 @@ async function refreshConfig() {
   }
 
   loadingConfig.value = true;
+  const request = ++templateRequest;
   error.value = '';
   try {
     const payload = await getXraySetting({ notifyOnError: false });
+    if (request !== templateRequest) return;
+    templateStatus.value = payload.templateStatus ?? null;
+    // A poll may have started before the user began editing.
+    if (configChanged.value) return;
+    loadedRevision.value = payload.templateStatus?.revision ?? '';
     const formatted = JSON.stringify(payload.xraySetting, null, 2);
     panelInboundTags.value = payload.inboundTags;
     configText.value = formatted;
@@ -2523,7 +2587,9 @@ async function installSelectedVersion() {
 }
 
 function confirmSaveConfig() {
-  const parsed = parseJson(configText.value);
+  const draftText = configText.value;
+  const testURL = outboundTestUrl.value;
+  const parsed = parseJson(draftText);
   if (!parsed) {
     error.value = 'Xray template is not valid JSON';
     return;
@@ -2534,32 +2600,36 @@ function confirmSaveConfig() {
     content:
       'The template will be saved through the existing Xray endpoint and legacy-compatible template model.',
     okText: 'Save',
-    onOk: () => saveConfig(parsed),
+    onOk: () => saveConfig(parsed, draftText, testURL),
   });
 }
 
-async function saveConfig(parsed: JsonValue) {
+async function saveConfig(parsed: JsonValue, draftText: string, testURL: string) {
   savingConfig.value = true;
+  ++templateRequest;
   error.value = '';
   const formatted = JSON.stringify(parsed, null, 2);
   try {
     await updateXraySetting(
       {
         xraySetting: formatted,
-        outboundTestUrl: outboundTestUrl.value,
+        outboundTestUrl: testURL,
       },
       { notifyOnError: false },
     );
-    configText.value = formatted;
+    if (configText.value === draftText) configText.value = formatted;
     originalConfigText.value = formatted;
-    loadedOutboundTestUrl.value = outboundTestUrl.value;
+    loadedOutboundTestUrl.value = testURL;
+    loadedRevision.value = '';
+    templateStatus.value = null;
     void message.success('Xray configuration saved');
-    confirmRestartAfterSave();
   } catch (caught) {
     error.value = caught instanceof Error ? caught.message : 'Failed to save Xray settings';
+    return;
   } finally {
     savingConfig.value = false;
   }
+  if ((await refreshTemplateStatus()) === 'pending') confirmRestartAfterSave();
 }
 
 async function runFirstOutboundTest() {
@@ -2691,11 +2761,16 @@ function objectState(config: JsonValue | null, key: string): string {
 
 onMounted(() => {
   serverStore.connectRealtime();
-  void refreshRuntime();
   void refreshConfig();
+  void refreshRuntime();
+  templateTimer = setInterval(() => {
+    if (!document.hidden && !activeTemplateProbe) void refreshTemplateStatus();
+  }, 5000);
 });
 
 onUnmounted(() => {
+  clearInterval(templateTimer);
+  ++templateRequest;
   serverStore.disconnectRealtime();
 });
 </script>

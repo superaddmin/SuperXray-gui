@@ -85,9 +85,31 @@ func TestXrayConfigPreservesCoreClientExtensionsAndExactNumbers(t *testing.T) {
 	}
 }
 
+func TestTemplateDigestIgnoresFormattingButPreservesExecutionValues(t *testing.T) {
+	a := templateDigest(`{"vendorNumber":9007199254740993,"outbounds":[1,2]}`)
+	b := templateDigest(`{ "outbounds": [1, 2], "vendorNumber": 9007199254740993 }`)
+	if a != b {
+		t.Fatal("the same template should survive editor formatting")
+	}
+	for _, other := range []string{
+		`{"vendorNumber":9007199254740992,"outbounds":[1,2]}`,
+		`{"vendorNumber":9007199254740993,"outbounds":[2,1]}`,
+	} {
+		if a == templateDigest(other) {
+			t.Fatalf("distinct template compares equal: %s", other)
+		}
+	}
+	service := &XrayService{}
+	for _, invalid := range []string{"", "null", "[]", "{} trailing"} {
+		if got := service.TemplateStatus(invalid, "").State; got != "unknown" {
+			t.Fatalf("invalid saved template state = %q, want unknown", got)
+		}
+	}
+}
+
 func TestXrayProcessPublicationConcurrentReaders(t *testing.T) {
 	previous := currentXrayProcess()
-	t.Cleanup(func() { setXrayProcess(previous) })
+	t.Cleanup(func() { setXrayProcess(previous, "") })
 	service := &XrayService{}
 	inbounds := &InboundService{}
 	process := xray.NewProcess(&xray.Config{})
@@ -105,8 +127,8 @@ func TestXrayProcessPublicationConcurrentReaders(t *testing.T) {
 		})
 	}
 	for range 1000 {
-		setXrayProcess(process)
-		setXrayProcess(nil)
+		setXrayProcess(process, "")
+		setXrayProcess(nil, "")
 	}
 	workers.Wait()
 }

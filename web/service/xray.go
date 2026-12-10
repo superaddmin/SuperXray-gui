@@ -1,6 +1,8 @@
 package service
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +24,7 @@ import (
 
 var (
 	p                 *xray.Process
+	appliedTemplate   [sha256.Size]byte // Published together with the process that loaded the template.
 	xrayProcessMu     sync.RWMutex
 	lock              sync.Mutex
 	isNeedXrayRestart atomic.Bool // Indicates that restart was requested for Xray
@@ -35,10 +38,57 @@ func currentXrayProcess() *xray.Process {
 	return p
 }
 
-func setXrayProcess(process *xray.Process) {
+func setXrayProcess(process *xray.Process, template string) {
+	digest := templateDigest(template)
 	xrayProcessMu.Lock()
 	p = process
+	appliedTemplate = digest
 	xrayProcessMu.Unlock()
+}
+
+// Ignore editor formatting and object key order without rounding large numbers.
+func templateDigest(template string) [sha256.Size]byte {
+	var object map[string]any
+	decoder := json.NewDecoder(strings.NewReader(template))
+	decoder.UseNumber()
+	if !json.Valid([]byte(template)) || decoder.Decode(&object) != nil || object == nil {
+		return [sha256.Size]byte{}
+	}
+	canonical, _ := json.Marshal(object) // The decoder only produces JSON-compatible values.
+	return sha256.Sum256(canonical)
+}
+
+// XrayTemplateStatus compares the saved template with the managed runtime.
+type XrayTemplateStatus struct {
+	State    string `json:"state"`
+	Revision string `json:"revision"`
+}
+
+func templateApplicationState(template string) string {
+	saved := templateDigest(template)
+	if saved == ([sha256.Size]byte{}) {
+		return "unknown"
+	}
+	xrayProcessMu.RLock()
+	defer xrayProcessMu.RUnlock()
+	if p == nil || !p.IsRunning() {
+		return "pending"
+	}
+	switch appliedTemplate {
+	case [sha256.Size]byte{}:
+		return "unknown"
+	case saved:
+		return "applied"
+	default:
+		return "pending"
+	}
+}
+
+// TemplateStatus returns a status and opaque editor revision without exposing the template.
+func (s *XrayService) TemplateStatus(template, testURL string) XrayTemplateStatus {
+	// The test URL belongs to the editor, but does not require a core restart.
+	revision := sha256.Sum256([]byte(template + "\x00" + testURL))
+	return XrayTemplateStatus{State: templateApplicationState(template), Revision: hex.EncodeToString(revision[:])}
 }
 
 // A zero port lets the API report an ordinary initialization error while the
@@ -130,13 +180,16 @@ func (s *XrayService) getXrayConfig(updateTraffic bool) (*xray.Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	return s.buildXrayConfig(templateConfig, updateTraffic)
+}
 
+func (s *XrayService) buildXrayConfig(templateConfig string, updateTraffic bool) (*xray.Config, error) {
 	normalizedTemplate, _, normalizeErr := xraycompat.NormalizeConfig(templateConfig)
 	if normalizeErr != nil {
 		return nil, fmt.Errorf("invalid Xray template: %w", normalizeErr)
 	}
 	xrayConfig := &xray.Config{}
-	err = json.Unmarshal([]byte(normalizedTemplate), xrayConfig)
+	err := json.Unmarshal([]byte(normalizedTemplate), xrayConfig)
 	if err != nil {
 		return nil, err
 	}
@@ -364,7 +417,11 @@ func (s *XrayService) restartXray(isForce bool) (err error) {
 	isManuallyStopped.Store(false)
 	logger.Debug("restart Xray, force:", isForce)
 
-	xrayConfig, err := s.GetXrayConfig()
+	template, err := s.settingService.GetXrayConfigTemplate()
+	if err != nil {
+		return err
+	}
+	xrayConfig, err := s.buildXrayConfig(template, true)
 	if err != nil {
 		return err
 	}
@@ -374,6 +431,8 @@ func (s *XrayService) restartXray(isForce bool) (err error) {
 	if wasRunning {
 		if !isForce && previous.GetConfig().Equals(xrayConfig) && !isNeedXrayRestart.Load() {
 			logger.Debug("It does not need to restart Xray")
+			setXrayProcess(previous, template)
+			xrayTemplateDirty.Store(false)
 			return nil
 		}
 	}
@@ -399,11 +458,11 @@ func (s *XrayService) restartXray(isForce bool) (err error) {
 				return errors.Join(err, fmt.Errorf("restore previous Xray process: %w", restoreErr))
 			}
 		} else {
-			setXrayProcess(next)
+			setXrayProcess(next, "")
 		}
 		return err
 	}
-	setXrayProcess(next)
+	setXrayProcess(next, template)
 	xrayTemplateDirty.Store(false)
 
 	return nil

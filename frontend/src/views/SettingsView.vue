@@ -244,14 +244,18 @@
             </AButton>
           </div>
           <AForm layout="vertical">
-            <FormSection eyebrow="Subscription" title="Feature Flags">
+            <FormSection
+              eyebrow="Subscription"
+              title="Feature Flags"
+              description="After saving Clash Full Template, refresh the client subscription. Restart the panel after changing the listener, a subscription path, or the enabled formats."
+            >
               <div class="settings-switch-row">
                 <ACheckbox v-model:checked="settings.subEnable">URI</ACheckbox>
                 <ACheckbox v-model:checked="settings.subJsonEnable">JSON</ACheckbox>
                 <ACheckbox v-model:checked="settings.subClashEnable">Clash/Mihomo</ACheckbox>
                 <ACheckbox
                   v-model:checked="settings.subClashFullTemplateEnable"
-                  title="Mihomo 1.19+: add DNS, sniffer and AgentRoute rule providers. Restart the panel to apply. Keep off for Stash."
+                  title="Mihomo 1.19+: add DNS, sniffer and AgentRoute rule providers. Keep off for Stash."
                 >
                   Clash Full Template
                 </ACheckbox>

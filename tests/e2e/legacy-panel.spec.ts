@@ -466,6 +466,65 @@ test.describe("new Vue UI and API baseline", () => {
     await expect(page.getByText("Warp / Nord")).toBeVisible();
   });
 
+  test("Xray template reports unsaved, pending and applied across management tabs", async ({ page, context }) => {
+    test.skip(process.env.SUPERXRAY_E2E_MUTATION !== "1" || process.env.SUPERXRAY_E2E_RESTART !== "1",
+      "Requires an isolated writable panel and real Xray restart");
+    await login(page);
+    await page.goto(appUrl("panel/xray"));
+    const editor = page.getByLabel("Xray JSON template");
+    const tile = page.getByTestId("xray-template-state");
+    await expect(tile).toContainText("Applied");
+    const original = await editor.inputValue();
+    const testUrl = await page.locator("#xray-template-editor").getByRole("textbox", { name: /URL$/ }).inputValue();
+    const draft = JSON.parse(original);
+    draft.log = { ...draft.log, loglevel: draft.log?.loglevel === "warning" ? "error" : "warning" };
+    const other = await context.newPage();
+    try {
+      await other.goto(appUrl("panel/xray"));
+      await expect(other.getByLabel("Xray JSON template")).toHaveValue(original);
+      const otherDraft = original + "\n";
+      await other.getByLabel("Xray JSON template").fill(otherDraft);
+
+      await editor.fill(JSON.stringify(draft));
+      await expect(tile).toContainText("Unsaved changes");
+      await page.locator("#xray-template-editor").getByRole("button", { name: "Save", exact: true }).click();
+      await page.getByRole("dialog").getByRole("button", { name: "Save", exact: true }).click();
+      await page.getByRole("dialog").filter({ hasText: "Restart Xray now?" }).getByRole("button", { name: "Cancel" }).click();
+      await expect(tile).toContainText("Saved, pending application");
+      await other.getByRole("button", { name: /\bRefresh$/ }).click();
+      await expect(other.getByTestId("xray-template-state")).toContainText("changed while you were editing");
+      await expect(other.getByLabel("Xray JSON template")).toHaveValue(otherDraft);
+      await other.reload();
+      await expect(other.getByTestId("xray-template-state")).toContainText("Saved, pending application");
+      await postForm(page, "panel/api/server/restartXrayService", {});
+      await other.getByRole("button", { name: /\bRefresh$/ }).click();
+      await expect(other.getByTestId("xray-template-state")).toContainText("Applied");
+    } finally {
+      await other.close();
+      await postForm(page, "panel/api/xray/update", { xraySetting: original, outboundTestUrl: testUrl });
+      await postForm(page, "panel/api/server/restartXrayService", {});
+    }
+  });
+
+  test("Xray template keeps the draft after a rejected save and shows unknown on probe failure", async ({ page }) => {
+    await login(page);
+    await page.goto(appUrl("panel/xray"));
+    const tile = page.getByTestId("xray-template-state");
+    const editor = page.getByLabel("Xray JSON template");
+    await expect(editor).toHaveValue(/outbounds/);
+    await page.route("**/panel/api/xray/templateStatus", (route) => route.abort());
+    await page.getByRole("button", { name: /\bRefresh$/ }).click();
+    await expect(tile).toContainText("Application state unknown");
+    const draft = (await editor.inputValue()) + "\n";
+    await editor.fill(draft);
+    await page.route("**/panel/api/xray/update", (route) => route.fulfill({ json: { success: false, msg: "Rejected test template", obj: null } }));
+    await page.locator("#xray-template-editor").getByRole("button", { name: "Save", exact: true }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Save", exact: true }).click();
+    await expect(tile).toContainText("Unsaved changes");
+    await expect(page.getByText("Rejected test template", { exact: true })).toBeVisible();
+    await expect(editor).toHaveValue(draft);
+  });
+
   test("routing tag candidates include panel and unsaved template tags and accept custom tags", async ({ page }) => {
     await login(page);
     const rule = { inboundTag: ["historical,tag"], network: "tcp", outboundTag: "direct", ruleTag: "custom-rule" };
@@ -482,7 +541,12 @@ test.describe("new Vue UI and API baseline", () => {
       dns: { tag: "dns-global", servers: [{ tag: "dns-server" }] },
     };
     await editor.fill(JSON.stringify(draft));
-    await page.locator("#xray-dns-policy").getByRole("button", { name: "Edit" }).click();
+    const routingRules = page.locator(".form-section").filter({
+      has: page.getByRole("heading", { name: "Routing Rules", exact: true }),
+    });
+    await routingRules.getByRole("row").filter({
+      has: page.getByRole("cell", { name: "direct", exact: true }),
+    }).getByRole("button", { name: /\bEdit$/ }).click();
     const dialog = page.getByRole("dialog", { name: "Routing Rule Editor" });
     const tags = dialog.getByRole("combobox");
     await tags.click();
