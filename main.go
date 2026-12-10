@@ -3,9 +3,11 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"os"
 	"os/signal"
 	"syscall"
@@ -24,6 +26,23 @@ import (
 	"github.com/op/go-logging"
 	"gorm.io/gorm"
 )
+
+func startSubscriptionServer() *sub.Server {
+	server := sub.NewServer()
+	global.SetSubServer(server)
+	if err := server.Start(); err != nil {
+		reason := "subscription configuration could not be loaded"
+		var netErr *net.OpError
+		switch {
+		case errors.Is(err, sub.ErrSubscriptionTLS):
+			reason = "TLS certificate or key is missing or invalid"
+		case errors.As(err, &netErr) && netErr.Op == "listen":
+			reason = "could not bind the configured address and port"
+		}
+		log.Printf("Subscription listener unavailable: %s. The web panel remains available.", reason)
+	}
+	return server
+}
 
 // runWebServer initializes and starts the web server for the SuperXray panel.
 func runWebServer() {
@@ -68,13 +87,7 @@ func runWebServer() {
 		log.Fatalf("Error starting web server: %v", err)
 	}
 
-	var subServer *sub.Server
-	subServer = sub.NewServer()
-	global.SetSubServer(subServer)
-	err = subServer.Start()
-	if err != nil {
-		log.Fatalf("Error starting sub server: %v", err)
-	}
+	subServer := startSubscriptionServer()
 
 	sigCh := make(chan os.Signal, 1)
 	// Trap shutdown signals
@@ -107,13 +120,7 @@ func runWebServer() {
 			}
 			log.Println("Web server restarted successfully.")
 
-			subServer = sub.NewServer()
-			global.SetSubServer(subServer)
-			err = subServer.Start()
-			if err != nil {
-				log.Fatalf("Error restarting sub server: %v", err)
-			}
-			log.Println("Sub server restarted successfully.")
+			subServer = startSubscriptionServer()
 		case sys.SIGUSR1:
 			logger.Info("Received USR1 signal, restarting xray-core...")
 			err := server.RestartXray()

@@ -2,14 +2,14 @@ openapi: 3.1.0
 info:
   title: SuperXray Versioned API
   version: 3.7.8
-  x-source-audit-date: '2026-10-15'
+  x-source-audit-date: '2026-12-10'
   description: |
     Machine-readable contract for the versioned SuperXray API surface.
     Runtime deployments may prepend the configured webBasePath before these paths.
-    These three GET endpoints are public and use a per-client fixed-window limit of 120 requests per minute.
+    These GET endpoints are public and use a per-client fixed-window limit of 120 requests per minute.
     Client IP is resolved through SUPERXRAY_TRUSTED_PROXY_CIDRS (loopback proxies only by default).
     Live and ready both return HTTP 200 read-only snapshots even when Xray is stopped or in error.
-    Readiness does not probe database availability or external dependencies.
+    The dependencies probe checks the database, Xray process and subscription listener.
 servers:
   - url: "{webBasePath}"
     description: Runtime web base path. The current source default is /super/.
@@ -50,6 +50,31 @@ paths:
           $ref: '#/components/responses/APIErrorNotFound'
         '429':
           $ref: '#/components/responses/APIErrorRateLimited'
+  /api/v1/health/dependencies:
+    get:
+      tags: [Health]
+      summary: Read-only dependency readiness for monitoring.
+      operationId: getV1HealthDependencies
+      description: |
+        Reports a bounded database read and the current local Xray and subscription listener states.
+        Concurrent callers share one database query. Each caller waits at most one second,
+        including while SQLite is waiting for a lock.
+        A core intentionally stopped by an administrator or a subscription disabled at startup is expected.
+        An explicit Xray start that fails with no running process reports unavailable.
+        A subscription bind failure or invalid configured TLS certificate pair leaves the listener
+        unavailable while the panel remains available for repair.
+        The HTTP status reflects readiness. Both 200 and 503 carry the completed check in data.
+      parameters:
+        - $ref: '#/components/parameters/RequestIDHeader'
+      responses:
+        '200':
+          $ref: '#/components/responses/DependencyResponse'
+        '503':
+          $ref: '#/components/responses/DependencyResponse'
+        '404':
+          $ref: '#/components/responses/APIErrorNotFound'
+        '429':
+          $ref: '#/components/responses/APIErrorRateLimited'
   /api/v1/metrics:
     get:
       tags: [Metrics]
@@ -76,6 +101,31 @@ components:
         maxLength: 128
       description: Optional client-provided request id. Leading/trailing whitespace is trimmed; the value must be at most 128 UTF-8 bytes and contain no control characters. Valid values are echoed; otherwise the server generates one.
   responses:
+    DependencyResponse:
+      description: Completed dependency check. HTTP 200 indicates ready and HTTP 503 indicates degraded.
+      headers:
+        Cache-Control:
+          schema: { type: string, const: no-store }
+        X-Request-ID:
+          schema: { type: string }
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/APIResponse'
+              - type: object
+                required: [data]
+                properties:
+                  success: { type: boolean, const: true }
+                  data:
+                    type: object
+                    required: [status, checkedAt, database, xray, subscription]
+                    properties:
+                      status: { type: string, enum: [ready, degraded] }
+                      checkedAt: { type: string, format: date-time }
+                      database: { type: string, enum: [ready, unavailable, maintenance, timeout] }
+                      xray: { type: string, enum: [running, stopped_by_admin, unavailable] }
+                      subscription: { type: string, enum: [listening, disabled, unavailable] }
     HealthResponse:
       description: Unified successful API response containing a health report.
       headers:

@@ -71,6 +71,7 @@ func (a *V1Controller) initRouter(g *gin.RouterGroup) {
 	health := api.Group("/health")
 	health.GET("/live", a.live)
 	health.GET("/ready", a.ready)
+	health.GET("/dependencies", a.dependencies)
 	api.GET("/metrics", a.metricsSnapshot)
 }
 
@@ -80,6 +81,16 @@ func (a *V1Controller) live(c *gin.Context) {
 
 func (a *V1Controller) ready(c *gin.Context) {
 	writeAPISuccess(c, http.StatusOK, a.health.Ready(c.Request.Context()))
+}
+
+func (a *V1Controller) dependencies(c *gin.Context) {
+	report := service.CheckDependencies(c.Request.Context())
+	status := http.StatusOK
+	if report.Status != "ready" {
+		status = http.StatusServiceUnavailable
+	}
+	c.Header("Cache-Control", "no-store")
+	writeAPISuccess(c, status, report)
 }
 
 func (a *V1Controller) metricsSnapshot(c *gin.Context) {

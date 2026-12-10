@@ -8,10 +8,11 @@ import (
 )
 
 // DatabaseLeaseMiddleware drains active requests before a database import.
-// The authenticated import handler obtains the exclusive lease itself.
+// The import handler and dependency probe acquire their own leases.
 func DatabaseLeaseMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if !strings.HasSuffix(c.FullPath(), "/server/importDB") {
+		route := c.FullPath()
+		if !strings.HasSuffix(route, "/server/importDB") && !strings.HasSuffix(route, "/api/v1/health/dependencies") {
 			release := database.AcquireReadLease()
 			defer release()
 		}

@@ -11,11 +11,13 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/superaddmin/SuperXray-gui/v2/logger"
 	"github.com/superaddmin/SuperXray-gui/v2/util/common"
 	"github.com/superaddmin/SuperXray-gui/v2/util/trustedproxy"
+	"github.com/superaddmin/SuperXray-gui/v2/web/global"
 	"github.com/superaddmin/SuperXray-gui/v2/web/locale"
 	"github.com/superaddmin/SuperXray-gui/v2/web/middleware"
 	"github.com/superaddmin/SuperXray-gui/v2/web/network"
@@ -24,10 +26,14 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// ErrSubscriptionTLS indicates that configured TLS credentials could not be used.
+var ErrSubscriptionTLS = errors.New("invalid subscription TLS certificate or key")
+
 // Server represents the subscription server that serves subscription links and JSON configurations.
 type Server struct {
-	httpServer *http.Server
-	listener   net.Listener
+	httpServer    *http.Server
+	listener      net.Listener
+	listenerState atomic.Uint32
 
 	sub            *SUBController
 	settingService service.SettingService
@@ -221,6 +227,7 @@ func (s *Server) Start() (err error) {
 		return err
 	}
 	if !subEnable {
+		s.listenerState.Store(uint32(global.SubscriptionDisabled))
 		return nil
 	}
 
@@ -237,6 +244,17 @@ func (s *Server) Start() (err error) {
 	if err != nil {
 		return err
 	}
+	var tlsConfig *tls.Config
+	if certFile != "" || keyFile != "" {
+		if certFile == "" || keyFile == "" {
+			return ErrSubscriptionTLS
+		}
+		cert, err := tls.LoadX509KeyPair(certFile, keyFile)
+		if err != nil {
+			return ErrSubscriptionTLS
+		}
+		tlsConfig = &tls.Config{Certificates: []tls.Certificate{cert}}
+	}
 	listen, err := s.settingService.GetSubListen()
 	if err != nil {
 		return err
@@ -252,29 +270,22 @@ func (s *Server) Start() (err error) {
 		return err
 	}
 
-	if certFile != "" || keyFile != "" {
-		cert, err := tls.LoadX509KeyPair(certFile, keyFile)
-		if err == nil {
-			subDomain, _ := s.settingService.GetSubDomain()
-			c := &tls.Config{
-				Certificates: []tls.Certificate{cert},
-			}
-			listener = network.NewAutoHttpsListenerWithDomain(listener, subDomain)
-			listener = tls.NewListener(listener, c)
-			logger.Info("Sub server running HTTPS on", listener.Addr())
-		} else {
-			logger.Error("Error loading certificates:", err)
-			logger.Info("Sub server running HTTP on", listener.Addr())
-		}
+	if tlsConfig != nil {
+		subDomain, _ := s.settingService.GetSubDomain()
+		listener = network.NewAutoHttpsListenerWithDomain(listener, subDomain)
+		listener = tls.NewListener(listener, tlsConfig)
+		logger.Info("Sub server running HTTPS on", listener.Addr())
 	} else {
 		logger.Info("Sub server running HTTP on", listener.Addr())
 	}
 	s.listener = listener
 
 	s.httpServer = newHTTPServer(engine)
-
+	s.listenerState.Store(uint32(global.SubscriptionListening))
 	go func() {
-		if serveErr := s.httpServer.Serve(listener); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+		serveErr := s.httpServer.Serve(listener)
+		s.listenerState.Store(uint32(global.SubscriptionUnavailable))
+		if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
 			logger.Error("Sub server stopped with error:", serveErr)
 		}
 	}()
@@ -284,6 +295,7 @@ func (s *Server) Start() (err error) {
 
 // Stop gracefully shuts down the subscription server and closes the listener.
 func (s *Server) Stop() error {
+	s.listenerState.Store(uint32(global.SubscriptionUnavailable))
 	s.cancel()
 
 	var err1 error
@@ -300,6 +312,11 @@ func (s *Server) Stop() error {
 		}
 	}
 	return common.Combine(err1, err2)
+}
+
+// ListenerState reports the outcome of this instance's most recent listener lifecycle.
+func (s *Server) ListenerState() global.SubscriptionListenerState {
+	return global.SubscriptionListenerState(s.listenerState.Load())
 }
 
 // GetCtx returns the server's context for cancellation and deadline management.

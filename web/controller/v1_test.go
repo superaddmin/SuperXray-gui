@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/superaddmin/SuperXray-gui/v2/database"
 	"github.com/superaddmin/SuperXray-gui/v2/web/entity"
 	"github.com/superaddmin/SuperXray-gui/v2/web/middleware"
 	"github.com/superaddmin/SuperXray-gui/v2/web/service"
@@ -34,6 +35,40 @@ type fakeV1MetricsService struct {
 
 func (s fakeV1MetricsService) Snapshot(context.Context) service.MetricsReport {
 	return s.report
+}
+
+func TestV1DependencyReadinessDoesNotWaitForDatabaseMaintenance(t *testing.T) {
+	router := gin.New()
+	router.Use(middleware.DatabaseLeaseMiddleware(), middleware.RequestIDMiddleware())
+	NewV1Controller(router.Group("/test-base"), fakeV1HealthService{})
+	release := database.AcquireMaintenance()
+	recorder := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/test-base/api/v1/health/dependencies", nil))
+	}()
+	select {
+	case <-done:
+		release()
+	case <-time.After(2 * time.Second):
+		release()
+		<-done
+		t.Fatal("dependency probe waited for maintenance")
+	}
+	var body struct {
+		Data struct {
+			Status, Database, Xray, Subscription, CheckedAt string
+		}
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+		t.Fatalf("unexpected response %d: %v", recorder.Code, err)
+	}
+	if recorder.Code != http.StatusServiceUnavailable || body.Data.Status != "degraded" ||
+		body.Data.Database != "maintenance" || body.Data.Subscription != "unavailable" ||
+		body.Data.Xray == "" || body.Data.CheckedAt == "" || recorder.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("unexpected dependency report: HTTP %d, %+v", recorder.Code, body.Data)
+	}
 }
 
 func TestV1HealthLiveUsesUnifiedAPIResponse(t *testing.T) {

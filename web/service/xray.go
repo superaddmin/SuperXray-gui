@@ -359,6 +359,9 @@ func (s *XrayService) restartXray(isForce bool) (err error) {
 		isNeedXrayRestart.Store(true)
 		return nil
 	}
+	// An explicit start supersedes a previous manual stop even when preflight
+	// fails. The monitor can now report the failure and retry the request.
+	isManuallyStopped.Store(false)
 	logger.Debug("restart Xray, force:", isForce)
 
 	xrayConfig, err := s.GetXrayConfig()
@@ -385,7 +388,6 @@ func (s *XrayService) restartXray(isForce bool) (err error) {
 		}
 	}
 
-	isManuallyStopped.Store(false)
 	next := xray.NewProcess(xrayConfig)
 	err = next.Start()
 	if err != nil {

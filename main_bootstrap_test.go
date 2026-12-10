@@ -1,10 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"io"
+	"log"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -12,8 +16,50 @@ import (
 	"github.com/superaddmin/SuperXray-gui/v2/database"
 	"github.com/superaddmin/SuperXray-gui/v2/database/model"
 	"github.com/superaddmin/SuperXray-gui/v2/util/crypto"
+	"github.com/superaddmin/SuperXray-gui/v2/web/global"
 	"github.com/superaddmin/SuperXray-gui/v2/web/service"
 )
+
+func TestSubscriptionBindFailureAllowsRepairFromPanel(t *testing.T) {
+	if err := database.InitDB(filepath.Join(t.TempDir(), "panel.db")); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.CloseDB() })
+	previous := global.GetSubServer()
+	t.Cleanup(func() { global.SetSubServer(previous) })
+	occupied, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer occupied.Close()
+	settings := database.NewRepositories(database.GetDB()).Settings
+	port := strconv.Itoa(occupied.Addr().(*net.TCPAddr).Port)
+	for key, value := range map[string]string{"subEnable": "true", "subListen": "127.0.0.1", "subPort": port} {
+		if err := settings.Save(key, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var buf bytes.Buffer
+	writer := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(writer)
+	failed := startSubscriptionServer()
+	defer failed.Stop()
+	if report := service.CheckDependencies(t.Context()); report.Subscription != "unavailable" || report.Database != "ready" {
+		t.Fatalf("failed listener did not leave a usable readiness check: %+v", report)
+	}
+	if !strings.Contains(buf.String(), "could not bind") || strings.Contains(buf.String(), occupied.Addr().String()) {
+		t.Fatal("missing redacted bind failure")
+	}
+	if err := settings.Save("subPort", "0"); err != nil {
+		t.Fatal(err)
+	}
+	repaired := startSubscriptionServer()
+	defer repaired.Stop()
+	if report := service.CheckDependencies(t.Context()); report.Subscription != "listening" {
+		t.Fatalf("corrected settings did not restore subscription readiness: %+v", report)
+	}
+}
 
 func captureBootstrapOutput(t *testing.T, action func()) string {
 	t.Helper()

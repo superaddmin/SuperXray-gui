@@ -22,9 +22,19 @@ type WebServer interface {
 	GetWSHub() any           // Get the WebSocket hub (using any to avoid circular dependency)
 }
 
+// SubscriptionListenerState describes the listener belonging to a particular server instance.
+type SubscriptionListenerState uint32
+
+const (
+	SubscriptionUnavailable SubscriptionListenerState = iota
+	SubscriptionDisabled
+	SubscriptionListening
+)
+
 // SubServer interface defines methods for accessing the subscription server instance.
 type SubServer interface {
 	GetCtx() context.Context // Get the server context
+	ListenerState() SubscriptionListenerState
 }
 
 // SetWebServer sets the global web server instance.
