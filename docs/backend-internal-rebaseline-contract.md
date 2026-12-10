@@ -96,7 +96,7 @@ internal/controller -> internal/api
 
 ### 3.2 新契约
 
-当前已实现公开 `GET /api/v1/health/live`、`GET /api/v1/health/ready` 和 `GET /api/v1/metrics`，统一响应来自 `web/entity.APIResponse`。新增接口的目标路径为 `/api/v1/*`。当前成功响应：
+当前公开 GET 接口覆盖 `/api/v1/health/live`、`/api/v1/health/ready`、`/api/v1/health/dependencies` 和 `/api/v1/metrics`，统一响应来自 `web/entity.APIResponse`。新增接口的目标路径为 `/api/v1/*`。成功响应示例如下。
 
 ```json
 {
@@ -119,7 +119,7 @@ internal/controller -> internal/api
 }
 ```
 
-`data/error/requestId` 使用 `omitempty`；当前没有顶层 `code`。请求 ID 由 engine 中间件提供，错误的 `details` 仅在有实际数据时输出。机器契约见 [Versioned API OpenAPI](openapi/api-v1.yaml)。健康接口返回只读快照，Xray 停止或出错不改变 HTTP 200；这不等于完整依赖就绪检查。
+`data/error/requestId` 使用 `omitempty`。请求 ID 来自 engine 中间件，错误的 `details` 在有数据时输出。`live`、`ready` 保留 HTTP 200 快照语义。`dependencies` 在数据库、预期运行的 Xray 或已启用订阅的监听不可用时返回 503，在设置表可读且运行状态符合预期时返回 200。[版本化 API 契约](openapi/api-v1.yaml)
 
 ### 3.3 当前错误码与后续分层目标
 

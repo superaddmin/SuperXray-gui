@@ -223,7 +223,7 @@ settings, stream_settings, tag, sniffing
 
 ### 5.5 数据库初始化与导入边界
 
-`service.InitDB` 将 `AutoMigrate`、baseline 记录、管理员初始化、密码 seeder、Xray JSON 兼容转换和历史入站/客户端清理放进同一事务，提交后才原子发布新连接。`PrepareDBWithMigration` 可只准备候选连接，不修改全局 DB。无效配置会使整次迁移回滚，而不是留下已更新的部分行。
+`service.InitDB` 将 `AutoMigrate`、baseline 记录、既有密码的 seeder、Xray JSON 兼容转换和历史入站/客户端清理放进同一事务，提交后才原子发布新连接。`PrepareDBWithMigration` 可只准备候选连接，不修改全局 DB。无效配置会使整次迁移回滚，而不是留下已更新的部分行。
 
 `database/maintenance.go` 的读/维护锁协调 Web、Sub 请求和 cron 与数据库导入；`runtimeMaintenanceMu` 串行化核心启停、核心安装和数据库替换，锁顺序为数据库租约在前、核心维护在后。导出使用 `VACUUM INTO` 一致性快照；导入先验证候选库和候选 Xray 配置，再替换，失败时恢复原库。它不提供跨进程锁或断电恢复事务。
 
@@ -257,9 +257,9 @@ sequenceDiagram
 ```text
 New UI XrayView
   -> POST /panel/api/xray/update
-  -> XraySettingService.SaveXraySetting(xraySetting)
+  -> XraySettingService.UpdateXraySetting(xraySetting, outboundTestUrl)
   -> unwrap / xraycompat normalization / effective config preflight
-  -> SettingService.SetXrayOutboundTestUrl(outboundTestUrl)
+  -> commit template and test URL in one database transaction
   -> legacy XrayService restart is a separate explicit action
 ```
 
@@ -293,7 +293,7 @@ flowchart LR
     INB --> DB[(SQLite)]
     OUT --> DB
     JOB --> WS[BroadcastTraffic]
-    WS --> UI[New UI / Legacy WebSocket clients]
+    WS --> UI[Vue UI / WebSocket clients]
 ```
 
 `traffic` WebSocket payload 当前包含 `traffics`、`clientTraffics`、`onlineClients`、`lastOnlineMap`。
@@ -315,39 +315,19 @@ flowchart TD
 
 订阅公开 URI 可由设置直接保存，也可由 `GetDefaultSettings` 根据请求 Host 和订阅路径生成默认值。
 
-订阅 HTML 可视页已经退役。`target=xray`、`target=mihomo/stash` 的格式切换还取决于 JSON/Clash 输出开关；关闭对应输出时回退到 URI。WireGuard 的专用配置导出入口与目标兼容矩阵见 [API 接口说明](api.md)。
+订阅 HTML 可视页已经退役。`target=xray`、`target=mihomo/stash` 的格式切换取决于 JSON/Clash 输出开关，关闭对应输出时回退到 URI。WireGuard Peer 配置文本通过同一 `subPath` 输出，并遵循明文/Base64 设置。[订阅 API](api.md#12-订阅服务)
 
 ### 6.6 版本化健康与指标 API
 
-`web/controller/v1.go` 当前只注册 `GET /api/v1/health/live`、`GET /api/v1/health/ready`、`GET /api/v1/metrics`，均加在 `webBasePath` 下。这些只读端点无需登录，按客户端限流（120 次/分钟），响应采用 `success/requestId/data/error`，不沿用旧 `success/msg/obj` 包装。指标是 JSON 内存快照，不是 Prometheus 文本；请求 ID 和结构化请求日志由 Web 全局中间件提供。路由、响应和指标契约由 `docs/openapi/api-v1.yaml` 及 Go 测试守护。
+`web/controller/v1.go` 在 `webBasePath` 下注册四个 GET 路由。`/api/v1/health/live` 和 `/api/v1/health/ready` 返回进程快照，`/api/v1/health/dependencies` 检查数据库、Xray 和订阅监听，`/api/v1/metrics` 返回 JSON 内存指标。四个端点均公开只读，按客户端每分钟 120 次限流，使用 `success/requestId/data/error` 响应壳。Web 全局中间件提供请求 ID 和结构化日志。[版本化 API 契约](openapi/api-v1.yaml)
 
 ---
 
 ## 7. 实时通信
 
-`web/websocket/hub.go` 维护单进程 WebSocket Hub：
+WebSocket Hub 在面板进程内管理已登录的连接。普通广播经容量为 2048 条的队列分发，入队等待超过 100 毫秒时记录告警并丢弃该消息。主题广播直接匹配订阅者。序列化消息超过 10 MiB 时，Hub 尝试广播轻量 `invalidate` 通知，由前端重新拉取数据。
 
-```go
-type Hub struct {
-    clients        map[*Client]bool
-    broadcast      chan []byte
-    register       chan *Client
-    unregister     chan *Client
-    mu             sync.RWMutex
-    ctx            context.Context
-    cancel         context.CancelFunc
-    workerPoolSize int
-}
-```
-
-关键特性：
-
-- `broadcast` 缓冲 2048 条已序列化消息。
-- `register` / `unregister` 各缓冲 100。
-- 广播时复制客户端切片后释放锁，再按 worker pool 并行发送。
-- worker pool 大小为 `runtime.NumCPU()*2`，最小 10，最大 100。
-- 单条消息超过 10MB 时降级为 `invalidate`，前端再用 REST 重新拉取。
-- 消息时间戳为 Unix milliseconds。
+注册、注销、向每个客户端队列投递以及关闭该队列共用一把锁。投递采用非阻塞发送，客户端自己的 512 条发送队列已满时会移除连接，网络写入由连接的写协程处理。消息时间戳使用 Unix 毫秒。[Hub 实现](../web/websocket/hub.go) · [连接读写](../web/controller/websocket.go)
 
 ---
 

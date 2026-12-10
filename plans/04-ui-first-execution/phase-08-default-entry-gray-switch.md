@@ -1,5 +1,7 @@
 # UI First Phase 8 - 新 UI 默认入口与 Legacy 回退交付记录
 
+本页保存 Phase 8 灰度期间的入口和 CSP 策略。2026-06-11 起旧 HTML UI 已退役。当前访问路径见[退役决议](phase-10-legacy-ui-retirement-analysis.md)和[现行路由](../../web/ui.go)。
+
 ## 目标
 
 在 Phase 7a 本地设置/订阅/备份基础迁移通过后，将新 Vue UI 提升为面板默认入口，同时保留旧 UI 作为 `/panel/legacy/` 回退入口。Phase 8 仍然只服务现有 Xray，不进入 CoreManager、sing-box 或新数据模型。

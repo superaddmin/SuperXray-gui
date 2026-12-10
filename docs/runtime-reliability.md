@@ -1,10 +1,12 @@
 # 请求、数据库迁移、Xray 与流量统计可靠性
 
-> 适用版本：v3.7.8。源码核对日期：基础文档 2026-10-15，增量 2026-11-21。事实来源：`database/`、`web/web.go`、`sub/sub.go`、`web/middleware/`、`web/service/{metrics,geofile,inbound,outbound,database_import,xray,xray_update,public_ip_cache}.go`、`web/job/`、`xray/` 及其回归测试。
+> 基线 v3.7.8，含 2026-12-10 工作树变更。事实来源为 `database/`、`web/`、`sub/`、`xray/` 及其回归测试。
 
 本文记录请求观测、HTTP 超时、定时任务、数据库迁移、Xray/Geo 更新与流量统计的当前行为和验证方式。
 
 ## 请求指标
+
+`GET <webBasePath>api/v1/health/dependencies` 分别返回数据库读取、Xray 进程、订阅监听状态，依赖异常时返回 HTTP 503。主动停用的组件可从状态值识别。面板整体退出、用户访问路径和订阅正文分别用外部监控与实际订阅验收覆盖。[状态契约](api.md) · [监测与维护](operations-readiness.md) · [订阅前后对比](server-inbound-subscription-audit.template.md)
 
 公开 `GET <webBasePath>api/v1/metrics` 返回 `APIResponse.data` 下的进程内请求快照；live/ready 也带同结构指标。请求计数覆盖 Web 面板服务，不覆盖独立 Sub Server；Web 路由器重新创建（包括 SIGHUP 重启）后计数清零。指标请求生成响应时仍属于 in-flight，完成后才累计到总数。live/ready 的 HTTP 200 只表示快照响应成功，不代表数据库、订阅或 Xray 已通过完整就绪检查。
 
@@ -17,6 +19,8 @@
 客户端 IP 按 `util/trustedproxy` 统一解析。`SUPERXRAY_TRUSTED_PROXY_CIDRS` 未设置时仅信任回环地址，显式空值不接受任何代理转发头；错误 CIDR 会阻止 Web/Sub 启动。版本化接口按该 IP 每分钟限制 120 次，重启后限流状态也重新创建。
 
 ## 数据库迁移、备份与导入
+
+批量保存设置只在事务成功提交后发布一次修订。下一次订阅请求用一条查询读取快照所需的设置，缺省项按内置值处理。读取失败时可以继续使用同一数据库最近成功的快照，并在后续请求重试。首次加载或替换数据库后没有可用快照时返回 503。[批量保存](../web/service/setting.go) · [读取实现](../sub/subController.go)
 
 `service.InitDB` 将建表、baseline、密码 seeder、旧 Xray JSON 规范化、历史入站/客户端迁移及孤立流量清理放入同一事务。成功提交后才原子发布连接；字段转换失败包含相关入站或设置上下文并回滚全部数据写入。再次运行不会重复创建 baseline 或对 bcrypt 再次哈希。当前没有通用 down migration runner。
 

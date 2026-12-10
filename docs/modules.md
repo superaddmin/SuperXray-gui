@@ -141,7 +141,7 @@ mixed, wireguard, tun, hysteria, hysteria2
 | `web/ui.go` | 注册新 UI `/panel/*`、`/panel/ui/*` 和 `/panel/assets/*path` |
 | `web/controller/xui.go` | 初始化设置和 Xray 控制器，提供 `/panel/csrf-token` |
 | `web/controller/api.go` | 注册 `/panel/api/*` |
-| `web/controller/v1.go` | 注册公开 `/api/v1/health/live`、`/api/v1/health/ready`、`/api/v1/metrics` |
+| `web/controller/v1.go` | 注册公开健康快照、依赖就绪和指标路由 |
 | `web/controller/setting.go` | 注册 `/panel/setting/*` |
 | `web/controller/xray_setting.go` | 注册 `/panel/xray/*` |
 
@@ -167,7 +167,7 @@ mixed, wireguard, tun, hysteria, hysteria2
 
 ### 4.4 版本化观测接口
 
-`V1Controller` 的三个 GET 接口公开访问，每客户端固定窗口默认每分钟 120 次。`web/entity.APIResponse` 提供 `success/requestId/data/error` 响应，`RequestIDMiddleware` 和 `StructuredRequestLoggerMiddleware` 在 Web engine 级注册。`HealthService` 的 live/ready 都只是只读快照，Xray 未运行仍返回 HTTP 200；`RequestMetricsStore` 统计面板请求，每次重建 Web 路由器时重新创建，进程重启或 SIGHUP 重启服务都会清零。具体返回与容量限制见 [API 接口说明](api.md) 和 [运行时可靠性](runtime-reliability.md)。
+`V1Controller` 的 GET 接口公开访问，每客户端固定窗口默认每分钟 120 次。`web/entity.APIResponse` 提供统一响应，Web engine 注册请求 ID 和结构化日志中间件。`HealthService` 的 live/ready 保留 HTTP 200 快照语义。`CheckDependencies` 检查设置表、Xray 预期进程状态及当前订阅服务器监听状态，依赖降级时返回 HTTP 503。`RequestMetricsStore` 在 Web 路由器重建时清零。[API 接口说明](api.md) · [运行时可靠性](runtime-reliability.md)
 
 ---
 
@@ -428,22 +428,7 @@ sing-box 默认路径来自 `SUPERXRAY_SING_BOX_*` 环境变量，未设置时�
 
 ### 8.1 Hub
 
-真实结构：
-
-```go
-type Hub struct {
-    clients    map[*Client]bool
-    broadcast  chan []byte
-    register   chan *Client
-    unregister chan *Client
-    mu         sync.RWMutex
-    ctx        context.Context
-    cancel     context.CancelFunc
-    workerPoolSize int
-}
-```
-
-它使用普通 map 加读写锁；`broadcast` 传递的是已序列化字节。
+`web/websocket/hub.go` 维护客户端集合、广播队列和取消上下文。注册、注销和投递通过同一把锁协调。队列容量、超时与慢客户端处理见[实时通信](architecture.md#7-实时通信)。
 
 ### 8.2 Notifier
 
@@ -548,7 +533,7 @@ type Hub struct {
 
 `frontend/src/utils/inboundCompat.ts` 和 `schemas/protocolRegistry.ts` 提供：
 
-- 可编辑协议注册表：VMess、VLESS、Tunnel、HTTP、Trojan、Shadowsocks、Mixed、WireGuard、Tun、Hysteria、Hysteria2。
+- 可编辑协议包括 VMess、VLESS、Tunnel、HTTP、Trojan、Shadowsocks、Mixed、WireGuard、Tun、Hysteria2。Hysteria2 的 `hysteria` 与 `hysteria2` 两个标识对应同一协议版本。
 - 协议能力：clients、stream、tls、sniffing、shareLink。
 - 分享链接生成：vmess、vless、trojan、shadowsocks、hysteria/hysteria2、wireguard、HTTP/Mixed 代理账户。
 - 客户端订阅链接生成：`subURI`、可选 `subJsonURI`、可选 `subClashURI`。

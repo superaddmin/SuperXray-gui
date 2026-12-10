@@ -2,20 +2,22 @@
 
 > 本轮增量核对日期：2026-11-15；历史上游雷达快照日期：2026-08-11
 > 上游仓库：`MHSanaei/3x-ui`、`alireza0/x-ui`
-> 当前固定审查目标：`MHSanaei/3x-ui v3.11.0` = `c621ba9014a6aa21fd7c9ecf45655e44e24ebf13`；`alireza0/x-ui v1.15.0` = `807e7e24362021908ec9e10a4400caa8142214fb`。前次审查基线分别为 `v3.10.2` = `608ef4e4010bf83e2e78328e08f77efc051ad4d7` 和 `v1.11.4` = `73b050c95e3fb25128baedc8668d72a45a7b5b6f`。目标之后的 main 提交未纳入本轮，固定目标不表示所有上游功能均已采用。
-> 当前项目版本：`3.7.3`；Go：`1.27.4`；运行核心：Xray `v26.10.21`（API 类型依赖仍为 `v26.10.10` 基线，本轮补充 `v26.10.21` 兼容规则）
+> 2026-11-15 固定审查目标：`MHSanaei/3x-ui v3.11.0` = `c621ba9014a6aa21fd7c9ecf45655e44e24ebf13`；`alireza0/x-ui v1.15.0` = `807e7e24362021908ec9e10a4400caa8142214fb`。前次审查基线分别为 `v3.10.2` = `608ef4e4010bf83e2e78328e08f77efc051ad4d7` 和 `v1.11.4` = `73b050c95e3fb25128baedc8668d72a45a7b5b6f`。目标之后的 main 提交未纳入本轮，固定目标不表示所有上游功能均已采用。
+> 该次审查时项目版本：`3.7.3`；Go：`1.27.4`；运行核心：Xray `v26.10.21`（API 类型依赖仍为 `v26.10.10` 基线，本轮补充 `v26.10.21` 兼容规则）
 
-## 当前 v3.7.3 审查入口
+之后的 Xray 运行时升级与上游主线取舍见 [2026-11-21 同步记录](upstream-sync-assessment-2026-11-21.md)。仓库实际打包版本见 [DockerInit.sh](../DockerInit.sh) 和 [Release 工作流](../.github/workflows/release.yml)。
+
+## v3.7.3 审查入口
 
 本轮两个稳定版增量区间共 130 条提交，逐项语义对照、实际吸收、已有覆盖与暂缓项见 [v3.7.3 集成记录](upstream-v3.7.3-integration.md)、[3x-ui 68 条对照](upstream-v3.7.3-3x-review.tsv)和 [x-ui 62 条对照](upstream-v3.7.3-alireza-review.tsv)。已落地安全初始化、订阅防注入/缓存保护、配额恢复、cron 兼容、关停、公网 IP 缓存，以及 TLS/XDRIVE/Lua/KCP 配置和订阅修复；专用 UI、节点/Host 模型及 Telegram 整包重构仍有明确缺口。
 
 前次固定上游标签、共同基线、完整提交列表和文件差异保留在 [v3.10.2 集成记录](upstream-3x-ui-v3.10.2-integration.md)。历史共同基线仍为 `v3.3.1` = `b5ef412b8db999a6b981e1550762551d7b06540f`；旧清单中的 `inventory_only` 不表示逐项审查或合并完成。
 
-以下保留前次适配主线并更新当前依赖版本；本轮增量和验证以 v3.7.3 记录为准：
+下表记录 v3.7.3 审查时的处理。
 
-| 范围 | 当前处理 |
+| 范围 | v3.7.3 审查时的处理 |
 |---|---|
-| 依赖与运行核心 | Go 1.27.4、Xray 运行时 v26.10.21（API 基线 v26.10.10）和其 gRPC API 依赖固定在 `go.mod/go.sum`；Vue 依赖按本地工具链更新，不复制上游 React lock |
+| 依赖与运行核心 | 当时分发 Xray v26.10.21；Go 1.27.4 和 Xray API 类型依赖（v26.10.10 基线）见当时的 `go.mod/go.sum`；Vue 依赖按本地工具链更新，不复制上游 React lock |
 | 协议与旧配置 | `util/xraycompat` 归一 XHTTP sessionID、Reality dest、sockopt、UDP Hop、xDNS、DNS outbound、WireGuard/freedom 策略及 TLS pin；未知字段保留，冲突或废弃字段需明确报错，不能静默丢弃 |
 | 配置和核心替换 | 完整候选配置预检、原子配置写入、归档 SHA-256 校验、候选核心/资产验证及失败恢复；不改变 legacy Xray 生命周期所有权 |
 | 数据库 | SQLite schema/seed/历史配置转换共用事务；导入独立候选库、完整配置预检、维护租约与失败恢复；保留 JSON 客户端模型 |
@@ -39,7 +41,7 @@ SuperXray-gui 已在上游 3x-ui 基础上加入 Vue 3 新 UI、旧 HTML UI 退�
 
 ## 2. 历史已同步内容（截至 2026-08-11）
 
-以下是 2026-08-11 之前的同步/衍生落地记录。版本号描述的是当时状态，当前依赖以文首及锁文件为准；历史“测试通过”不代表本次文档核对重新执行或远端已部署：
+以下是 2026-08-11 之前的同步/衍生落地记录。版本号描述的是当时状态，当前依赖以源码和锁文件为准；历史“测试通过”不代表本次文档核对重新执行或远端已部署：
 
 1. 记录 `MHSanaei/3x-ui upstream/main` 的合并基线。
 2. 移植 finalmask fragment 空/零长度防崩溃修复。
@@ -139,7 +141,7 @@ python .codex/skills/superxray-release-cicd/scripts/release_gate.py --ci --metad
 
 5. 发布前跑全量验证和 secret scan。
 
-当前落地证据索引：
+该次审查的落地证据索引：
 
 | 功能 | 源码与回归入口 |
 |---|---|

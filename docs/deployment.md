@@ -9,6 +9,8 @@
 
 ## 1. 部署前必须了解
 
+部署含依赖探针的版本后，可从用户访问路径检查数据库、Xray 和订阅监听。按节点设置外部告警、维护静默和恢复验收。[监测配置和操作步骤](operations-readiness.md)
+
 SuperXray 是一个基于 Web 的 Xray-core 管理面板，后端使用 Go 编写，默认使用 SQLite 保存面板配置和入站数据。服务器部署包括以下组件：
 
 | 组件 | 默认位置 / 端口 | 说明 |
@@ -162,7 +164,7 @@ bash <(curl -Ls https://raw.githubusercontent.com/superaddmin/SuperXray-gui/main
 6. 创建 `/var/log/x-ui` 日志目录。
 7. 安装 systemd unit 或 Alpine OpenRC 服务。
 8. 初始化数据库并执行迁移。
-9. 检测未初始化账号、历史默认凭据和过短的 `webBasePath`，必要时生成随机用户名、密码、端口和 Web 路径。
+9. 检查账号及已存的 Web 路径，根据下表初始化需要更新的项目。
 10. 引导配置 SSL 证书。
 
 ### 4.2 安装过程中的关键选择
@@ -171,14 +173,14 @@ bash <(curl -Ls https://raw.githubusercontent.com/superaddmin/SuperXray-gui/main
 
 | 已有状态 | 实际初始化行为 |
 |---|---|
-| 去掉开头 `/` 后的路径长度小于 4，且未初始化账号或仍是默认凭据 | 随机用户名、密码和路径；询问端口，未自定义时随机选择 `1024-62000` |
-| 路径过短，但账号已修改 | 仅生成新路径，保留账号和端口 |
-| 路径长度足够，但未初始化账号或仍是默认凭据 | 仅随机用户名、密码，保留路径和端口 |
-| 账号已修改且路径长度足够 | 保留账号、路径和端口 |
+| 显式存储了空路径或根路径 `/`，且无账号或仍用历史默认凭据 | 生成用户名、密码和 18 位路径，询问端口，未自定义时从 `1024–62000` 随机选取 |
+| 显式存储了空路径或根路径，账号已修改 | 仅生成 18 位路径，沿用账号和端口 |
+| 路径有效，无账号或仍用历史默认凭据 | 生成用户名、密码，沿用路径和端口 |
+| 路径有效，账号已修改 | 沿用账号、路径和端口 |
 
-当前空库没有默认账号，`setting -show true` 仍以 `hasDefaultCredential: true` 让安装器识别初始化需求。默认路径 `/super/` 已满足长度检查，因此通常只随机用户名/密码，保留 `2053` 和 `/super/`。缺少证书时脚本提供 SSL 配置引导；是否成功必须以证书加载日志与实际 HTTPS 握手为准，菜单输出不能替代验证。需要随机路径或其他端口时，可在安装后用管理命令设置。直接二进制或 Docker 安装见[首次账号初始化](upstream-v3.7.3-bootstrap.md)。
+安装器读取 `setting -show -getCert`。空库尚无路径设置时，服务返回有效路径 `/super/` 和 `initializeWebBasePath: false`，初装只生成账号，沿用 `2053` 和 `/super/`。显式存储的空值或根路径会返回 `initializeWebBasePath: true`；已有的非根短路径（如 `/a/`）按有效路径处理。缺少证书时脚本提供 SSL 配置引导，需从实际入口验证 HTTPS 握手。直接二进制或 Docker 安装见[首次账号初始化](upstream-v3.7.3-bootstrap.md)。
 
-安装完成时终端会输出类似信息：
+脚本同时初始化账号、路径和端口时，终端输出示例如下。其他分支只显示其变更及相应的访问信息。
 
 ```text
 用户名：      <随机用户名>
@@ -449,7 +451,7 @@ systemctl reload caddy
 
 面板和订阅服务器统一使用 `SUPERXRAY_TRUSTED_PROXY_CIDRS` 判断直接上游是否可提供 `X-Forwarded-For`、`X-Real-IP`、`X-Forwarded-Proto` 和 `X-Forwarded-Host`。未设置时仅信任 `127.0.0.0/8,::1/128`；设为空字符串时全部不信任；非法 CIDR 会使服务路由初始化失败。
 
-上述同主机 Nginx/Caddy 示例使用默认 loopback 边界即可。若反代来自 Docker bridge 或其他主机，在 `/etc/default/x-ui` 或 Compose `environment` 中设置真实直接代理地址的 CIDR，并重启面板。不要设置 `0.0.0.0/0` 或 `::/0`；否则公网调用方能影响客户端 IP 与生成链接的外部 scheme/host。反代须覆盖入口代理头并保留正确 Host。调整后验证登录、CSRF、客户端 IP 和订阅公开地址，不能只确认页面可访问。
+上述同主机 Nginx/Caddy 示例使用默认 loopback 边界即可。若反代来自 Docker bridge 或其他主机，在所用 systemd unit 的 `EnvironmentFile`（Debian 为 `/etc/default/x-ui`，RHEL 为 `/etc/sysconfig/x-ui`，Arch 为 `/etc/conf.d/x-ui`）或 Compose `environment` 中设置真实直接代理地址的 CIDR，并重启面板。不要设置 `0.0.0.0/0` 或 `::/0`；否则公网调用方能影响客户端 IP 与生成链接的外部 scheme/host。反代须覆盖入口代理头并保留正确 Host。调整后验证登录、CSRF、客户端 IP 和订阅公开地址，不能只确认页面可访问。
 
 ---
 
@@ -927,25 +929,17 @@ systemctl daemon-reload
 
 新 UI 的入站列表已经补齐旧 UI 的关键导出入口：顶部支持“导出全部分享链接”和“导出全部订阅”，单个入站行支持“导出链接”“导出订阅”“导出入站 JSON”“QR”“Clone”“Reset”“Edit”“Delete”。当订阅开关已启用但 `subURI`、`subJsonURI` 或 `subClashURI` 尚未持久化时，新 UI 会读取后端默认值补齐公开 URI，再生成订阅链接；如果仍然为空，应先在 **设置 → 订阅设置** 中执行默认值填充或手动填写公开地址。
 
-Clash 精简与完整模板都内置 Claude 代理规则，覆盖 `claude.ai`、`claude.com`、`anthropic.com`、`claudeusercontent.com` 及其子域，并精确匹配以下已知遥测端点：`o1158394.ingest.us.sentry.io`、`http-intake.logs.us5.datadoghq.com`、`browser-intake-us5-datadoghq.com`。规则源文件为 `sub/rules/claude.txt`，编译时嵌入订阅服务，客户端无需单独下载。生成规则位于规则列表最前，优先于自定义规则（包括 `DIRECT`、`MATCH`）、节点/LAN/DNS 例外和远程规则集；其他规则保持原有相对顺序。这些规则不依赖 `Clash Full Template`、自定义路由开关或第三方规则下载。
+面板默认生成 `claude-only` 模式；`split` 与 `unified` 模式可将 OpenAI、Gemini、Antigravity 也纳入专用规则。部署新二进制后刷新原订阅。后续只改组策略或完整模板时，在面板保存后刷新客户端订阅，核对输出中的组名和规则。[模式、成员选择和诊断](ai-routing-and-residential-egress.md#121-策略模式与防泄漏规则矩阵)
 
-Claude 使用独立的 `select` 组，默认名为 `CLAUDE`；如与订阅节点名称冲突，会自动追加数字后缀。该组仅包含当前订阅的实际代理节点，不包含 `DIRECT` 或通用 `PROXY` 组，因此在通用组中选择直连不会改变 Claude 的规则目标。用户可在该组中选择用于 Claude 的代理节点。
-
-每条 Claude 代理规则后紧跟同域名的 `REJECT` 规则：Mihomo 在所选节点不支持 UDP 而继续匹配后续规则时，会拒绝该 UDP 请求，避免落入后面的自定义直连规则。普通拨号失败也未配置 `DIRECT` 回退；该选择组不承诺自动切换节点。
-
-部署包含此变更的服务端版本并重启面板/订阅服务后，在客户端刷新原有 Clash/Mihomo 订阅链接即可，无需更换链接。刷新后应确认：
-
-1. 客户端处于规则模式，并载入订阅的 `proxy-groups` 与 `rules`；仅导入节点、使用全局直连模式或覆写规则，不能保证这些规则生效。
-2. 存在仅含代理节点的 Claude 专用组，域名规则位于自定义 `DIRECT`、`MATCH` 和 `RULE-SET` 之前。
-3. 用客户端连接日志核对 `claude.ai`、`api.anthropic.com` 等请求实际命中该组及所选节点；路由器用户还需确认 IPv4、IPv6 和 UDP 已被接管。
-
-此功能只改变 Clash/Mihomo YAML 的分流行为，URI/Base64、Xray JSON 和原生 WireGuard 配置不受影响，也不会启用系统 TUN 或修改应用请求正文。域名规则只作用于客户端已接管且能识别目标域名的连接；它不阻止应用读取或通过正文传送网卡地址、时区等信息，也不保证所有第三方端点均已覆盖，因此不能作为地区匿名或真实 IP 不泄漏的保证。
+1. 在客户端启用规则模式，载入订阅中的 `proxy-groups` 与 `rules`。
+2. 检查策略组是否符合选定模式，AI 域名规则是否在自定义 `DIRECT`、`MATCH` 和 `RULE-SET` 之前。
+3. 通过客户端连接日志确认测试域命中的组与节点，逐一验证需接管的 IPv4、IPv6 和 UDP 流量。
 
 Clash 精简模板包含 `proxies`、`proxy-groups`、上述 Claude 规则及其他分流规则。需要在面板侧下发 DNS、sniffer 与共享规则集时，可在 **设置 → 订阅设置 → Feature Flags** 开启 `Clash Full Template`：
 
 - 生成 `dns`（FakeIP、`respect-rules`、国内外 DoH 路径）、`sniffer`、5 个 `rule-providers` 和完整规则顺序；节点服务器地址会自动加入直连例外，域名节点同时进入 `fake-ip-filter`；
-- 规则集来自 AgentRoute 的公开 release（`raw.githubusercontent.com`），由客户端按 `interval` 拉取并经 `PROXY` 下载；面板本身不发起这些请求；
-- 该开关面向 Mihomo 1.19+。Stash 等客户端不保证支持全部字段，应保持关闭；切换后需重启面板/订阅服务生效；
+- 规则集默认来自 AgentRoute 的公开 release（`raw.githubusercontent.com`），由客户端按 `interval` 拉取并经 `PROXY` 下载；面板本身不发起这些请求；
+- 该开关面向 Mihomo 1.19+。Stash 等客户端不保证支持全部字段，应保持关闭；切换后保存并刷新订阅；
 - 规则源属于第三方依赖，首次拉取失败时客户端会保留上一份缓存，最终仍有 `MATCH,PROXY` 兜底；
 - 规则包含 `DST-PORT,3478/5349/19302,PROXY`，用于让 STUN/TURN 端口优先走代理；这些规则只有在客户端 TUN/增强模式接管 UDP 时才有效。
 
@@ -958,7 +952,7 @@ WebRTC 的公网候选来自浏览器本地 UDP 的 STUN 查询，HTTP/SOCKS 系
 3. 服务器安全组、本机防火墙和 Xray 路由没有丢弃 UDP；需要时用 `ss -lunp` 核对 Mixed 的 UDP 监听。
 4. IPv4 与 IPv6 分别验收，IPv4 成功不能证明 IPv6 也被接管。
 
-先检查诊断计数：
+先检查诊断计数。含 `nodeCountBasis=generated` 的响应按最终 Clash 代理条目统计。旧响应使用估算口径，跨版本验收须记录该差异。[前后对比命令](server-inbound-subscription-audit.template.md)
 
 ```bash
 curl -fsS "https://<PUBLIC_HOST>:<SUB_PORT>/clash/<SUB_ID>/diagnose"
@@ -1009,45 +1003,9 @@ VLESS Reality 入站保存前必须提供有效 `target`，否则 Xray 会拒绝
 
 ### 9.4 标准订阅交付格式
 
-新服务器部署完成后，统一按以下格式交付。真实主机、凭据、`subId` 和订阅 URL 只保存在受保护的本地运维目录或密码管理器中：
+完整文本、字段和渲染命令统一维护在[标准订阅交付模板](../.codex/skills/superxray-server-deployment/references/deployment-runbook.md#标准订阅交付格式)。实际面板密码、SOCKS5 凭据及订阅 URL 只存入有访问控制的运维目录或密码管理器，对外审计使用脱敏结果。
 
-```text
-面板安装完成！   <COUNTRY> <SERVER_IP>
-
-https://<PANEL_HOST>:<WEB_PORT><WEB_BASE_PATH>/
-用户名: <PANEL_USERNAME>
-密码: <PANEL_PASSWORD>
-
-URI/Base64:
-https://<PUBLIC_HOST>:<SUB_PORT>/sub/<MAIN_SUB_ID>
-
-Xray JSON:
-https://<PUBLIC_HOST>:<SUB_PORT>/json/<MAIN_SUB_ID>
-
-Clash/Mihomo:
-https://<PUBLIC_HOST>:<SUB_PORT>/clash/<MAIN_SUB_ID>
-
-SOCKS5 订阅
-协议: SOCKS5
-主机: <SOCKS_HOST>
-端口: <SOCKS_PORT>
-用户名: <SOCKS_USERNAME>
-密码: <SOCKS_PASSWORD>
-SOCKS5 订阅链接: https://<PUBLIC_HOST>:<SUB_PORT>/clash/<SOCKS_SUB_ID>
-三个月有效期（UTC 到期: <YYYY-MM-DD HH:MM:SS>） https://<PUBLIC_HOST>:<SUB_PORT>/clash/<THREE_MONTH_SUB_ID>
-六个月有效期（UTC 到期: <YYYY-MM-DD HH:MM:SS>） https://<PUBLIC_HOST>:<SUB_PORT>/clash/<SIX_MONTH_SUB_ID>
-
-终端侧 DNS/WebRTC 自查（第三方指南）: https://github.com/ryuu-restart/agent-route/blob/master/docs/DNS-WEBRTC.md
-```
-
-- 长期、三个月和六个月订阅是 VLESS 主节点（TLS Vision 或 Reality）的三个独立 client，各自使用独立 `subId`；它们才会出现在 `/clash/` 输出中并携带 `expire`。
-- SOCKS5 只保留一个长期 `mixed` 入站账号；标准交付先给出协议、主机、端口、用户名和密码，再给出该账号自己的 `/clash/<subId>` 订阅链接，不生成限时 SOCKS5 订阅。
-- 当前代码按 `subId` 匹配 `mixed` 入站的 `settings.accounts[]`，但不读取账号级 `expiryTime`；不要用多个 SOCKS5 账号模拟三个月/六个月到期。
-- 有可用证书时，面板和订阅服务都使用 HTTPS；`/json/` 需要 `subJsonEnable=true`，否则该路径返回 404。
-- 交付前必须用 GET 验证面板、`/sub/`、`/json/`、长期 `/clash/`、SOCKS5 `/clash/`、三个月 `/clash/`、六个月 `/clash/` 均为 200，并至少实测一次 VLESS 与 SOCKS5 的出口 IP。
-- 订阅只包含节点与分流规则，不含浏览器 DNS/WebRTC 设置；交付末尾附公开的终端侧自查指南链接，仅作参考，不表示已在用户设备验收。
-
-> 部署技能与自动生成脚本见 `.codex/skills/superxray-server-deployment/SKILL.md` 和其 `scripts/render_subscription_delivery.py`。
+交付前用 GET 核对面板登录页、长期 VLESS 的 URI/JSON/Clash、长期 SOCKS5 的 Clash 及三个月和六个月的 Clash，共七个入口。核对实际响应格式、节点数和两个限时客户端的 UTC 到期时间，并分别通过 VLESS 和 SOCKS5 确认实际出口。
 
 ---
 
@@ -1136,17 +1094,7 @@ x-ui update-all-geofiles
 
 ### 11.2 Docker 部署更新
 
-```bash
-docker compose stop 3xui
-mkdir -p backup
-cp -a db "backup/db-$(date +%F-%H%M%S)"
-cp -a cert "backup/cert-$(date +%F-%H%M%S)"
-git pull
-docker compose up -d --build
-docker compose logs -f 3xui
-```
-
-以上针对仓库源码构建部署；GHCR 镜像部署在备份后使用 `docker compose pull && docker compose up -d`。更新失败时恢复旧镜像/源码版本和备份，再启动服务。
+按镜像来源执行 [Docker 更新与备份](#75-docker-更新与备份)，再用 `docker compose logs --tail 100 3xui` 检查启动结果。需要恢复数据库和证书时，按 [Docker 部署备份](#103-docker-部署备份) 恢复整套文件。
 
 ### 11.2.1 升级到当前 Xray 兼容基线
 

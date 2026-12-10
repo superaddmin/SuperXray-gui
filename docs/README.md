@@ -1,6 +1,6 @@
 # 文档索引
 
-版本与本轮增量核对日期：2026-11-21。当前代码版本为 `3.7.8`（`config/version`），工作区分支为 `main`，默认运行时为 Xray `26.11.9`（API 类型依赖沿用 `26.10.10` 基线），Go 模块声明 `1.27.4`。本文记录当前工作区实现，远端发布和实际部署环境需另行验证。
+仓库版本由 [`config/version`](../config/version) 声明为 `3.7.8`。Release 和 Docker 默认分发 Xray `26.11.9`，Go API 类型依赖沿用 `26.10.10` 基线，Go 工具链声明为 `1.27.4`。本轮现场证据和验证范围见 [2026-12-10 维护审计](../plans/maintenance-audit-2026-12-10.md)。
 
 ## 当前实现与使用
 
@@ -10,12 +10,13 @@
 | [核心模块](modules.md) | 目录职责、服务与配置；源码 `web/`、`core/`、`database/`、`sub/` |
 | [API 说明](api.md) | 旧面板 API、版本化只读 API、鉴权/CSRF、WebSocket、订阅 |
 | [面板 OpenAPI](openapi/panel-api.yaml) | 面板源契约；`tools/openapiexport` 生成前端 JSON |
-| [版本化 OpenAPI](openapi/api-v1.yaml) | `/api/v1/health/live`、`health/ready`、`metrics`，Go 契约测试守护 |
+| [版本化 OpenAPI](openapi/api-v1.yaml) | 进程快照、数据库/Xray/订阅监听就绪探针、请求指标及对应 Go 契约测试 |
 | [开发指南](development.md) | 工具链、构建、验证、Go embed、目录拓扑、发布流程 |
 | [部署指南](deployment.md) | Linux 安装、Docker、反向代理、备份和恢复、标准订阅交付格式；以安装脚本/工作流为准 |
 | [首次账号初始化](upstream-v3.7.3-bootstrap.md) | 新库不创建默认账号；CLI 初始化与既有账号兼容 |
 | [入站创建指南](inbound-creation-guide.md) | 现有 Vue 表单、协议、客户端和导出 |
 | [运行可靠性](runtime-reliability.md) | HTTP 超时、调度、Xray 进程与运行边界 |
+| [就绪监测与维护验收](operations-readiness.md) | 外部探测、维护静默、故障恢复及 8 台待补采目标的匿名台账 |
 | [后端重基线契约](backend-internal-rebaseline-contract.md) | 已实现的渐进边界与未落地的目标架构 |
 
 ## 运维模板与外部环境
@@ -40,8 +41,7 @@
 | [上游集成记录](upstream-v3.7.3-integration.md) | 3x-ui v3.11.0 与 x-ui v1.15.0 共 130 条增量的逐项取舍、实际适配及回滚 |
 | [上游 v1.11.4 集成记录](upstream-alireza0-v1.11.4-integration.md) | 历史集成记录，不能推定未来上游已同步 |
 | [上游 3x-ui v3.10.2 集成记录](upstream-3x-ui-v3.10.2-integration.md) | 本地定制保护、选择性移植、Xray 迁移及已执行验证 |
-| [2026-10-22 清理与完整性核对](repository-audit-2026-10-22.md) | 当前工作区的删除、保留、验证与边界 |
-| [2026-10-14 至 10-15 清理历史](repository-audit-history.md) | 已合并前两轮清理记录；只保留时间线、关键数字和隔离位置 |
+| [2026-10-14 至 10-22 清理历史](repository-audit-history.md) | 三轮清理的基线、文件与空间统计、保留决定和当时的验证结果 |
 
 3x-ui 比较证据包含四份固定基线清单：[本地提交](upstream-3x-ui-v3.10.2-local-commits.tsv)、[上游提交](upstream-3x-ui-v3.10.2-upstream-commits.tsv)、[两侧文件差异](upstream-3x-ui-v3.10.2-file-manifest.tsv)、[直接树差异](upstream-3x-ui-v3.10.2-tree-diff.tsv)。这些是完整盘点结果，`inventory_only` 不表示每条上游变更已审查或合并。
 

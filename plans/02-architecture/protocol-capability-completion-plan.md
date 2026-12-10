@@ -1,6 +1,6 @@
 # 协议周边能力补齐执行计划
 
-> 执行顺序：P0 -> P1 -> P2 -> P3。每一阶段都先补回归测试，再补实现，最后更新文档或矩阵。
+> P0 至 P3 描述原执行顺序。现有实现的协议覆盖以 [Go 协议矩阵](../../sub/protocol_capability_test.go)、[WireGuard 订阅测试](../../sub/wireguard_subscription_test.go)及[前端入站兼容测试](../../frontend/tests/inbound-compat.test.ts)为准。
 
 ## 目标
 
@@ -35,8 +35,8 @@
 验证：
 
 - 新增 `sub/wireguard_subscription_test.go`。
-- 更新 `web/assets/js/model/inbound.test.js`。
-- 运行 `go test ./sub` 与 `node --test web/assets/js/model/inbound.test.js`。
+- 检查 `frontend/tests/inbound-compat.test.ts` 的 WireGuard 字段兼容回归，以及 `tests/e2e/client-toggle.spec.ts` 的单 peer 启停用例。
+- 在根目录运行 `go test ./sub`，在 `frontend/` 运行 `npm test`。
 
 ## P2：兼容性、安全与性能小闭环
 

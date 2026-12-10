@@ -2,13 +2,13 @@
 
 > **目标读者**：集成开发者 / 前端维护者
 > **适用版本**：`v3.7.8`
-> **源码核对日期**：2026-10-23（静态契约与现有回归测试；部署配置和外部服务需在目标环境验证）
+> **源码核对日期**：2026-12-10。部署配置和外部服务须按节点验收。
 > **事实来源**：`web/controller/*`、`web/ui.go`、`web/middleware/security.go`、`web/websocket/*`、`sub/*`、`frontend/src/api/*`
 > **相关文档**：[系统架构设计](architecture.md) | [核心模块解析](modules.md) | [部署指南](deployment.md) | [Panel OpenAPI](openapi/panel-api.yaml) | [Versioned API OpenAPI](openapi/api-v1.yaml)
 
 > **文档职责**：本文保留为面向维护者的人类说明；`docs/openapi/panel-api.yaml` 是 Vue 面板 API 的机器契约，用于路由漂移测试，并通过 `tools/openapiexport` 生成 `frontend/public/openapi.json`，再由 Vite 输出到 `web/ui/openapi.json`。`docs/openapi/api-v1.yaml` 是新增 `/api/v1/*` 版本化 API 的机器契约。
 
-Panel OpenAPI 只覆盖 `/panel/api/*` 的 75 个操作，不含页面、认证、兼容组、WebSocket 和独立订阅服务。机器契约范围外的 20 个面板操作（根/登录/2FA/登出 4 个、CSRF token 1 个、设置 6 个、Xray 9 个）均在下文逐项说明。
+Panel OpenAPI 覆盖 `/panel/api/*` 的 77 个操作。另有 21 个面板操作在下文说明，包括根/登录/2FA/登出 4 个、CSRF token 1 个、设置兼容路由 6 个、Xray 兼容路由 10 个。WebSocket 和独立订阅服务另有各自的入口。
 
 ---
 
@@ -176,11 +176,20 @@ HTTP 状态码为 `403`。
 |---|---|---|
 | `GET` | `/api/v1/health/live` | 面板进程存活检查 |
 | `GET` | `/api/v1/health/ready` | 面板就绪检查，并包含只读 Xray 运行时快照 |
+| `GET` | `/api/v1/health/dependencies` | 检查数据库、Xray 与订阅监听。依赖符合预期返回 200，降级返回 503 |
 | `GET` | `/api/v1/metrics` | 面板进程请求指标快照，返回统一响应壳 |
 
-上述三个端点公开访问，不要求 Session 或 CSRF。`live` 和 `ready` 都返回 HTTP `200` 和只读运行时/指标快照，区别为 `data.status` 的 `live` / `ready`；Xray 停止或出错不会把 ready 改为 `503`。Xray 状态枚举是 `running`、`stop`、`error`，与 Core API 的 `stopped` 不同。这些探针没有执行数据库就绪、外部依赖可用性或订阅可用性检查。
+上述端点公开访问。`live` 和 `ready` 均返回 HTTP 200 及只读运行时和指标快照。`data.status` 分别为 `live`、`ready`，内嵌 Xray 状态为 `running`、`stop` 或 `error`。
 
-成功响应示例：
+`dependencies` 在 HTTP 200 和 503 时均通过 `data` 返回检查结果。`success: true` 表示检查已完成，监控端应按 HTTP 状态和 `data.status`（`ready` 或 `degraded`）判断就绪。`checkedAt` 为 UTC 时间，响应设置 `Cache-Control: no-store`。
+
+| 字段 | 状态及含义 |
+|---|---|
+| `database` | `ready` 表示成功读取设置表，空表也可读。维护锁被持有或等待写入时返回 `maintenance`。并发请求共享一个查询，每个请求最多等待 1 秒。等待超时或请求期限先到返回 `timeout`，包括 SQLite 持续等待锁的情况。数据库尚未打开、已关闭或读取失败返回 `unavailable`。 |
+| `xray` | `running` 和管理员主动停机的 `stopped_by_admin` 符合预期。显式启动后仍无运行进程（含配置预检失败）为 `unavailable`，可修正配置后重试。 |
+| `subscription` | 当前实例绑定了监听器为 `listening`，启动时关闭订阅为 `disabled`。等待启动、端口绑定失败、TLS 证书或私钥配置不完整或加载失败、服务停止及监听意外退出均为 `unavailable`。订阅启动失败时管理面板仍可用于修复配置并重启面板服务。订阅内容和公网 TLS 可达性通过端到端验收核实。 |
+
+`health/ready` 的响应示例
 
 ```json
 {
@@ -284,7 +293,9 @@ HTTP 状态码为 `403`。
 | `subEnable` / `subListen` / `subPort` / `subPath` | mixed | 订阅服务开关、监听和 URI 路径 |
 | `subURI` / `subJsonURI` / `subClashURI` | string | 公开订阅入口 |
 | `subJsonEnable` / `subClashEnable` | bool | JSON 和 Clash 输出开关 |
-| `subClashFullTemplateEnable` | bool | Clash 完整模板开关：增加 DNS、sniffer 和 AgentRoute 远程规则集；仅面向 Mihomo 1.19+，保存后需重启面板 |
+| `subClashFullTemplateEnable` | bool | 完整模板增加 DNS、sniffer 和远程规则集，面向 Mihomo 1.19+。订阅服务按设置修订号刷新缓存，可通过导出的 YAML 核对生效值 |
+| `subClashAiPolicyMode` / `subClashAiGroupType` | string | `claude-only`（默认）、`split`、`unified`；组类型支持 `select`（默认）与 `fallback` |
+| `subClashAiResidentialOnly` / `subClashAiBlockQuic` / `subClashDnsFollowAiGroup` | bool | 按模板与标签筛选节点、完整模板阻断匹配域的 UDP/443、为 AI 域绑定 DNS 组 |
 | `subJsonFragment` / `subJsonNoises` / `subJsonMux` / `subJsonRules` | string | JSON 订阅增强片段 |
 | `ldap*` | mixed | LDAP 登录和同步配置 |
 
@@ -325,17 +336,21 @@ HTTP 状态码为 `403`。
 
 ### POST `/panel/xray/`
 
-返回 Xray 模板、Inbound tag 和出站测试 URL。注意 `obj` 是一个字符串，字符串内容本身是 JSON：
+返回 Xray 模板、Inbound tag、出站测试 URL 和模板应用状态。`obj` 为 JSON 字符串。
 
 ```json
 {
   "success": true,
   "msg": "",
-  "obj": "{\"xraySetting\":{\"inbounds\":[],\"outbounds\":[]},\"inboundTags\":[\"inbound-443\"],\"outboundTestUrl\":\"https://www.google.com/generate_204\"}"
+  "obj": "{\"xraySetting\":{\"inbounds\":[],\"outbounds\":[]},\"inboundTags\":[\"inbound-443\"],\"outboundTestUrl\":\"https://www.google.com/generate_204\",\"templateStatus\":{\"state\":\"pending\",\"revision\":\"<opaque-revision>\"}}"
 }
 ```
 
 前端 `frontend/src/api/xray.ts` 会二次解析该字符串；解析后的 `xraySetting` 是配置对象。示例仅展示包装结构，不是可直接运行的完整配置。
+
+### GET `/panel/xray/templateStatus`
+
+登录后可从此路径或 `/panel/api/xray/templateStatus` 读取 `obj.state` 和 `obj.revision`，响应设置 `Cache-Control: no-store`。核心正在运行且本次成功启动所用模板与已保存模板匹配时返回 `applied`。核心停止或模板不一致时返回 `pending`，缺少可比依据时返回 `unknown`。修订标识同时覆盖模板与测速 URL，单独修改测速 URL 无需重启核心。编辑器有本地修改时显示“未保存”，检测到其他页面保存时保留草稿并提示版本变化。
 
 ### POST `/panel/xray/update`
 
@@ -344,7 +359,7 @@ HTTP 状态码为 `403`。
 | `xraySetting` | string | 是 | 完整 Xray JSON 模板字符串 |
 | `outboundTestUrl` | string | 否 | 保存到服务端设置中的出站测试 URL；为空时使用 `https://www.google.com/generate_204` |
 
-保存时先解开历史响应包装、规范化兼容字段，再与当前启用入站合成完整配置，使用已安装的 Xray 执行 `run -test -config`。预检失败不会保存模板；缺少 Xray 二进制或依赖的证书/Geo 文件同样会失败。通过后写入现有 `xrayTemplateConfig` 设置；重启仍是独立操作。`outboundTestUrl` 在模板保存后单独写入，当前控制器不返回该写入的错误，因此不能把两个字段视为原子更新。
+服务端先校验测速 URL，再解开历史响应包装、规范化模板，与已启用的入站合成候选配置，使用已安装的 Xray 执行 `run -test -config`。验证通过后在同一数据库事务内写入 `xrayTemplateConfig` 与 `xrayOutboundTestUrl`。预检或持久化失败时保留旧值。提交成功后发布设置修订；若运行中的模板与保存值不同，应用需要单独重启 Xray。[保存实现](../web/service/xray_setting.go)
 
 ### GET `/panel/xray/getDefaultJsonConfig`
 
@@ -773,7 +788,13 @@ GET /json/:subid/diagnose
 GET /clash/:subid/diagnose
 ```
 
-诊断直接返回 JSON，包含 `subId/target/format/supportedFormats/supportedProtocols/totalInbounds/outputNodes/skippedNodes/udpCapableNodes/udpUnsupportedNodes/warnings/skipReasons`；跳过项包含 `inboundId/protocol/reason`，不返回完整客户端凭证。`udpCapableNodes` 表示生成代理声明可承载 UDP 的节点数，`udpUnsupportedNodes` 包含 HTTP 代理账户和 `udp=false` 的 Mixed 账户；存在不支持节点时 `warnings` 会追加提示。数据库读取失败返回 500 和 `error`。普通格式生成失败或没有可输出内容则返回 HTTP 400、文本 `Error!`。
+诊断 JSON 包含 `subId`、`target`、`format`、`supportedFormats`、`supportedProtocols`、`totalInbounds`、`nodeCountBasis`、`outputNodes`、`skippedNodes`、`udpCapableNodes`、`udpUnsupportedNodes`、`warnings` 和 `skipReasons`。跳过项提供 `inboundId`、`protocol` 和 `reason`。
+
+`nodeCountBasis=generated` 表示使用当前请求对应的生成器计数。`outputNodes` 按实际生成的 URI、WireGuard 配置、Xray JSON 配置或最终 Clash 代理条目累计，多出口可产生多个节点。`skippedNodes` 按零输出的入站计数。历史诊断缺少 `nodeCountBasis` 时，计数来自匹配的客户端、账号或 peer，离线摘要将它标为 `estimated`，不与生成结果计算差值。[脱敏摘要用法](server-inbound-subscription-audit.template.md#变更前后的订阅验收摘要)
+
+Clash 按每条代理的 `udp` 属性统计，URI 和 JSON 按输出节点的协议及 Mixed 的 UDP 设置统计。`udpUnsupportedNodes` 包含 HTTP 代理账户和关闭 UDP 的 Mixed 账户，存在此类节点时 `warnings` 会追加提示。实际网络可达性须在客户端验证。
+
+诊断查询入站失败返回 HTTP 500 和 `error`。普通订阅渲染失败或无输出时返回 HTTP 400 和文本 `Error!`。需要读取动态订阅设置时，若设置读取失败且没有可用缓存，请求返回 HTTP 503。
 
 ### 12.1 GET `/sub/:subid`
 
@@ -791,14 +812,9 @@ GET /clash/:subid/diagnose
 
 返回 Clash/Mihomo YAML，Content-Type 为 `application/yaml; charset=utf-8`。
 
-精简与完整模板均内置 Claude 代理规则，不依赖 `subClashFullTemplateEnable`、自定义路由开关或远程 rule-provider。规则源 `sub/rules/claude.txt` 在编译时嵌入服务端，客户端不单独下载该文件：
+两种模板都将启用的 AI 域名规则置于自定义规则之前。默认 `claude-only` 生成 Claude 专用组。`split` 为 Claude、OpenAI、Gemini、Antigravity 分别建组；`unified` 将四者的匹配规则指向 `AI-STRICT`。组默认手选，配置 `fallback` 且至少有两个候选时才生成自动回退组。域名清单从仓库规则文件编译，名称与节点冲突时自动分配后缀。[Claude 域名清单](../sub/rules/claude.txt) · [生成逻辑](../sub/clash_claude_rules.go)
 
-- `DOMAIN-SUFFIX` 覆盖 `claude.ai`、`claude.com`、`anthropic.com`、`claudeusercontent.com` 及其子域；`DOMAIN` 精确匹配 `o1158394.ingest.us.sentry.io`、`http-intake.logs.us5.datadoghq.com`、`browser-intake-us5-datadoghq.com`。
-- 规则目标为独立的 `select` 组，默认名 `CLAUDE`；与节点名冲突时自动追加数字后缀。组成员仅为当前订阅的实际代理节点，不包含 `DIRECT` 或通用 `PROXY` 组。
-- 内置规则位于规则列表最前，优先于用户自定义 `DIRECT`、`MATCH`、节点/LAN/DNS 例外及远程 `RULE-SET`，其他规则保持原有相对顺序。通用 `PROXY` 组选择直连不影响 Claude 专用组。
-- 每条代理规则后紧跟同域名的 `REJECT` 规则。Mihomo 因所选节点不支持 UDP 而继续匹配时，会拒绝该请求，避免落入后续直连规则。普通拨号失败不配置 `DIRECT` 回退，也不承诺自动切换节点。
-
-部署包含此变更的服务端版本并重启后，客户端刷新原订阅链接即可获取规则。客户端必须载入订阅中的组与规则并使用规则模式；仅导入节点、覆写规则或未接管相关流量时，不能保证生效。此行为仅适用于 Clash/Mihomo YAML（包括实际返回 YAML 的 `target=mihomo/stash` 请求），不改变 URI/Base64、Xray JSON、原生 WireGuard 配置或系统 TUN 设置，也不修改请求正文或保证地区匿名。验收步骤见 [部署指南 9.1 节](deployment.md#91-订阅服务与新-ui-导出入口)。
+每条 AI 代理规则后跟同匹配条件的 `REJECT`，用于客户端因节点不支持 UDP 而继续匹配时阻止意外直连。保存策略后刷新原来的 YAML 订阅即可取得新配置。Clash 诊断的 `aiPolicy` 提供组成员与模板解析结果，实际生效需在客户端规则模式下核对连接记录。[多平台模式与诊断](ai-routing-and-residential-egress.md#121-策略模式与防泄漏规则矩阵)
 
 ### 12.4 通用订阅响应头
 

@@ -2,11 +2,13 @@
 
 > 目标：将 SuperXray-gui 的前端从“Xray 单内核管理界面”升级为“多内核代理面板 UI”，支持 Xray-core、sing-box、Hysteria 2、mihomo 等内核的实例管理、协议配置、配置预览、状态监控、日志查看和订阅导出。
 
+本文保留迁移前提出的设计与备选路线。当前使用 Vue 3 + Vite，内核页面依据后端能力显示可执行操作。动态表单、任意实例创建和新写模型属于后续设计。[路由](../../frontend/src/router/index.ts) · [内核实例页面](../../frontend/src/views/CoreInstancesView.vue) · [阶段状态](../STATUS.md)
+
 ---
 
 ## 1. 设计背景
 
-SuperXray-gui 当前 UI 主要围绕 Xray-core 构建：
+迁移前的 UI 主要围绕 Xray-core 构建：
 
 - 页面文案和按钮大量使用 Xray 语义，例如“Restart Xray”“Xray Logs”“Xray Version”。
 - 入站、用户、订阅、日志、配置查看都默认指向单一 Xray 实例。

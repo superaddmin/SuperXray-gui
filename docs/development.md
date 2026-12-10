@@ -407,7 +407,7 @@ PR 至少包含：
    - `x-ui-linux-arm64.tar.gz`
 7. 普通运行上传 Actions Artifact；tag push 才生成 CHANGELOG release notes 并上传 GitHub Release。
 
-当前 Release 与 Docker 构建使用仓库内 `web/ui`，没有自动执行 npm/Vite 构建。前端或面板 OpenAPI 变更需先本地构建并同步 `web/ui`。发布前检查入口为 `.codex/skills/superxray-release-cicd/scripts/release_gate.py`。
+Release 的 `frontend` 作业执行 `npm ci`、typecheck、format、lint、test 和 build。Linux 打包作业独立检出源码并嵌入受控的 `web/ui`，Dockerfile 也使用该目录。前端或面板 OpenAPI 变更需先本地构建并同步 `web/ui`。发布前检查入口为 `.codex/skills/superxray-release-cicd/scripts/release_gate.py`。
 
 发布前推荐：
 

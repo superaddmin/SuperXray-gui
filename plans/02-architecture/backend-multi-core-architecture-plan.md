@@ -2,6 +2,8 @@
 
 > 目标：将 SuperXray-gui 从“Xray 单内核面板”升级为“多内核代理面板”，首期保留 Xray-core，新增 sing-box，并为后续接入 Hysteria 2、mihomo、其他内核预留架构扩展能力。
 
+本文描述目标架构。当前实现包括只读 `default-xray` 和固定注册的实验 `sing-box` 适配器。任意实例创建、统一写模型与新增生产内核仍需阶段评审。[当前状态](../STATUS.md) · [适配器注册](../../web/service/core_service.go)
+
 ---
 
 ## 1. 改造背景

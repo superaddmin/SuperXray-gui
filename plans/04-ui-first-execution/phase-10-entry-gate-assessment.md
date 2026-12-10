@@ -128,7 +128,7 @@ $env:SUPERXRAY_SING_BOX_LOG_FOLDER = 'F:\SuperXray-gui\log'
 - 交互项：移除无效主题切换状态，保留与当前深色视觉体系一致的主题指示器。
 - 可访问性项：主导航、筛选控件、配置编辑器和默认 Settings 表单已补充显式可读名称。
 - 边界项：`/panel/legacy`、`web/html` 和 `web/assets` 已退役，不得重新引入；Phase 10 兼容验收以新 UI、旧 API、订阅输出和数据模型为基线。
-- 取证报告：见 [`.reports/dead-code-analysis.md`](../../.reports/dead-code-analysis.md)。
+- 当时的本地取证文件为 `.reports/dead-code-analysis.md`。现行 UI 入口、依赖和退役边界可据[路由](../../frontend/src/router/index.ts)、[前端清单](../../frontend/package.json)与[退役决议](phase-10-legacy-ui-retirement-analysis.md)复核。
 
 本轮验证：
 

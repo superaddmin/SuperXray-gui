@@ -16,9 +16,9 @@
 XrayView
   -> frontend utils 修改 JSON
   -> POST /panel/api/xray/update
-  -> XraySettingService.SaveXraySetting
+  -> XraySettingService.UpdateXraySetting
   -> 兼容转换 + 合并已启用入站 + 已安装 Xray run -test
-  -> 校验成功后持久化模板
+  -> 校验成功后在同一事务持久化模板与测速 URL
   -> 用户显式重启 legacy XrayService
 ```
 
@@ -572,11 +572,11 @@ AI 平台通常不止一个首页域名，还会拆分为：
 
 ### 12.1 策略模式与防泄漏规则矩阵
 
-在面板 **Settings → Subscription → AI Anti-Leak Policy** 中可实时切换并热生效（无需重启面板进程）：
+在面板 **Settings → Subscription → AI Anti-Leak Policy** 中选择模式。订阅服务按进程内设置修订号刷新快照。保存后刷新客户端订阅，并核对 YAML 的策略组。与设置事务并发的请求可能缓存上一版本，验收以实际输出为准。
 
 | 模式（`subClashAiPolicyMode`） | 生成策略组 | 覆盖平台 | 说明 |
 |---|---|---|---|
-| `claude-only`（默认） | `CLAUDE` | Anthropic / Claude | 100% 兼容既有单组行为 |
+| `claude-only`（默认） | `CLAUDE` | Anthropic / Claude | Claude 使用独立策略组 |
 | `split` | `CLAUDE`、`OPENAI`、`GEMINI`、`ANTIGRAVITY` | 全 4 大 AI 平台 | 按平台隔离独立选线，避免跨平台混用出口 |
 | `unified` | `AI-STRICT` | 合并全 4 大 AI 平台 | 统一由单一严选组承载所有 AI 域名流量 |
 
@@ -587,11 +587,11 @@ AI 平台通常不止一个首页域名，还会拆分为：
 ### 12.2 DNS 解耦与节点分层
 
 - **DNS 解耦（`subClashDnsFollowAiGroup`，默认开启）**：完整模板下新增独立 `AI-DNS` 策略组，`1.1.1.1/32`、`1.0.0.1/32` 与 AI 域名的 `nameserver-policy` DoH 查询均固定绑定 `#AI-DNS`，彻底与通用 `PROXY` 组解耦；即使客户端将 `PROXY` 切为 `DIRECT`，AI 域名仍不会退化到直连 DNS。
-- **节点分层排序与严格准入（`subClashAiResidentialOnly`）**：按 `Xray 实证住宅绑定（residential） > 备注/Tag 提示（clean-tag） > 普通节点（standard） > 平台匹配 > UDP 能力` 进行确定性排序。开启 `subClashAiResidentialOnly` 且存在至少 1 个住宅/干净节点时仅保留干净节点；若 0 个命中则**安全降级（Fail-Safe）**为全部代理节点并记录诊断告警，绝不生成空组或插入 `DIRECT`。
+- **节点分层排序与严格准入（`subClashAiResidentialOnly`）**：按 `Xray 模板推定的住宅绑定（residential） > 备注/Tag 提示（clean-tag） > 普通节点（standard） > 平台匹配 > UDP 能力` 进行确定性排序。开启 `subClashAiResidentialOnly` 且存在至少 1 个住宅/干净节点时仅保留干净节点；若 0 个命中则**安全降级（Fail-Safe）**为全部代理节点并记录诊断告警，绝不生成空组或插入 `DIRECT`。
 - **策略组类型（`subClashAiGroupType`）**：`select`（默认，防 IP 频繁跳变）；`fallback` 仅当候选节点 `>= 2` 时启用，单节点自动安全退化为 `select`。
 
 ### 12.3 前后端联动诊断
 
-- 订阅诊断端点 `GET /clash/:subid/diagnose` 在保留既有统计的同时输出 `aiPolicy` 字段，实时报告当前模式、`dnsDecoupled`、各策略组排序后 `members`/`topNode`、已验证住宅出站 `xrayResidentialOutbounds`、仍使用 `freedom` 占位符的 `placeholderPlatformTags`、与人工自定义路由重叠的 `ruleConflicts`，以及模板保存后尚未重启的 `xrayTemplatePendingRestart` 告警。
-- Xray 设置页 **Structured → Residential IP Pool** 卡片同步显示当前模板中真实住宅 SOCKS 出站数、`ai-residential` balancer 的 `fallbackTag=blocked` 防泄露状态，以及未替换 `freedom` 占位符告警。
+- Clash 诊断的 `aiPolicy` 包含策略组的 `members`、`topNode`、规则重叠 `ruleConflicts`、占位标签 `placeholderPlatformTags` 和待重启标记 `xrayTemplatePendingRestart`。`xrayResidentialOutbounds` 列出从已保存模板推导的出站标签；列表非空且 `ai-residential` 不存在或其 `fallbackTag=blocked` 时，`xrayResidentialReady` 为真。实际连通性、出口 IP 与 ASN 需在应用配置后通过对应入站测量。[模板解析](../sub/xray_egress_binding.go) · [诊断判定](../sub/clash_claude_rules.go)
+- Xray 设置页 **Structured → Residential IP Pool** 卡片同步显示当前模板中被标识为住宅代理的 SOCKS 出站数、`ai-residential` balancer 的 `fallbackTag=blocked` 防泄露状态，以及未替换 `freedom` 占位符告警。
 
