@@ -1,0 +1,29 @@
+global:
+  scrape_interval: 1m
+  evaluation_interval: 1m
+
+rule_files:
+  - readiness.rules.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ['127.0.0.1:9093']
+
+scrape_configs:
+  - job_name: superxray-readiness
+    metrics_path: /probe
+    scrape_timeout: 10s
+    params:
+      module: [superxray_dependencies]
+    static_configs:
+      - targets: ['https://panel.example.invalid/super/api/v1/health/dependencies']
+        labels:
+          node: node-01
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [node]
+        target_label: instance
+      - target_label: __address__
+        replacement: '127.0.0.1:9115'

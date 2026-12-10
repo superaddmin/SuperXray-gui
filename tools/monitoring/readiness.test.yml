@@ -1,0 +1,45 @@
+rule_files:
+  - readiness.rules.yml
+
+evaluation_interval: 1m
+tests:
+  - name: Two observed failures fire and the next success resolves
+    interval: 1m
+    input_series:
+      - series: 'up{job="superxray-readiness",instance="node-01",node="node-01"}'
+        values: '1 1 1 1'
+      - series: 'probe_success{job="superxray-readiness",instance="node-01",node="node-01"}'
+        values: '1 0 0 1'
+    alert_rule_test:
+      - {eval_time: 1m, alertname: SuperXrayReadinessFailed, exp_alerts: []}
+      - eval_time: 2m
+        alertname: SuperXrayReadinessFailed
+        exp_alerts:
+          - exp_labels: {job: superxray-readiness, instance: node-01, node: node-01, severity: critical}
+      - {eval_time: 3m, alertname: SuperXrayReadinessFailed, exp_alerts: []}
+      - {eval_time: 2m, alertname: SuperXrayReadinessUnknown, exp_alerts: []}
+
+  - name: Lost exporter is unknown and does not bridge two failed probes
+    interval: 1m
+    input_series:
+      - series: 'up{job="superxray-readiness",instance="node-01",node="node-01"}'
+        values: '1 0 0 1 1'
+      - series: 'probe_success{job="superxray-readiness",instance="node-01",node="node-01"}'
+        values: '0 stale _ 0 1'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: SuperXrayReadinessUnknown
+        exp_alerts:
+          - exp_labels: {node: node-01, severity: warning}
+      - {eval_time: 2m, alertname: SuperXrayReadinessFailed, exp_alerts: []}
+      - {eval_time: 3m, alertname: SuperXrayReadinessFailed, exp_alerts: []}
+      - {eval_time: 3m, alertname: SuperXrayReadinessUnknown, exp_alerts: []}
+
+  - name: Expected node removed from scraping is still accounted for
+    interval: 1m
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: SuperXrayReadinessUnknown
+        exp_alerts:
+          - exp_labels: {node: node-01, severity: warning}
+      - {eval_time: 2m, alertname: SuperXrayReadinessFailed, exp_alerts: []}

@@ -1,0 +1,13 @@
+modules:
+  superxray_dependencies:
+    prober: http
+    timeout: 5s
+    http:
+      method: GET
+      valid_status_codes: [200]
+      follow_redirects: false
+      fail_if_body_not_matches_regexp:
+        - '"status"[[:space:]]*:[[:space:]]*"ready"'
+        - '"database"[[:space:]]*:[[:space:]]*"ready"'
+        - '"xray"[[:space:]]*:[[:space:]]*"(running|stopped_by_admin)"'
+        - '"subscription"[[:space:]]*:[[:space:]]*"(listening|disabled)"'

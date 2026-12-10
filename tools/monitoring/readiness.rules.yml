@@ -1,0 +1,30 @@
+groups:
+  - name: superxray-readiness
+    interval: 1m
+    rules:
+      # Keep one independent inventory entry per enrolled target.
+      - record: superxray:readiness_expected
+        expr: vector(1)
+        labels:
+          node: node-01
+
+      - alert: SuperXrayReadinessFailed
+        expr: |
+          (max_over_time(probe_success{job="superxray-readiness"}[2m]) == 0)
+          and (count_over_time(probe_success{job="superxray-readiness"}[2m]) >= 2)
+          and (min_over_time(up{job="superxray-readiness"}[2m]) == 1)
+          and (up{job="superxray-readiness"} == 1)
+          and (time() - timestamp(probe_success{job="superxray-readiness"}) < 90)
+        labels:
+          severity: critical
+
+      - alert: SuperXrayReadinessUnknown
+        expr: |
+          superxray:readiness_expected
+          unless on (node) (
+            (up{job="superxray-readiness"} == 1)
+            and (time() - timestamp(probe_success{job="superxray-readiness"}) < 90)
+          )
+        for: 1m
+        labels:
+          severity: warning
