@@ -36,6 +36,7 @@ type UserRepository interface {
 
 type SettingRepository interface {
 	Get(key string) (*model.Setting, error)
+	GetMany(keys []string) ([]*model.Setting, error)
 	Save(key string, value string) error
 	AllExcept(keys ...string) ([]*model.Setting, error)
 	DeleteAll() error
@@ -162,6 +163,13 @@ func (r *GormSettingRepository) Get(key string) (*model.Setting, error) {
 		return nil, err
 	}
 	return setting, nil
+}
+
+// GetMany reads a single SQLite snapshot. ID order matches Get for legacy duplicate keys.
+func (r *GormSettingRepository) GetMany(keys []string) ([]*model.Setting, error) {
+	var rows []*model.Setting
+	err := r.db.Where("key IN ?", keys).Order("id ASC").Find(&rows).Error
+	return rows, err
 }
 
 func (r *GormSettingRepository) Save(key string, value string) error {

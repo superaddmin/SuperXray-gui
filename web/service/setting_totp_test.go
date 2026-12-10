@@ -100,10 +100,14 @@ func TestSettingsTOTPWriteFailureRollsBackEnableFlagAndOtherSettings(t *testing.
 	}
 	settings := validAllSettingForServiceTest()
 	settings.WebPort = 9999
+	revision := SettingsRevision()
 	settings.TwoFactorEnable = true
 	settings.TwoFactorToken = testOriginalTOTPSecret
 	if err := svc.UpdateAllSetting(settings, gotp.NewDefaultTOTP(testOriginalTOTPSecret).Now()); err == nil {
 		t.Fatal("expected injected write failure")
+	}
+	if got := SettingsRevision(); got != revision {
+		t.Fatalf("rolled back settings published revision %d, previous %d", got, revision)
 	}
 	assertTOTPState(t, svc, false, "")
 	if port, _ := svc.GetPort(); port != 2053 {

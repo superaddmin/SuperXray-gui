@@ -876,13 +876,19 @@ func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, twoFact
 	}
 	// Keep both security fields and the rest of the submitted settings atomic.
 	// An injected repository is used by isolated previews/tests.
+	var err error
 	if s.settingRepository == nil {
-		return database.GetDB().Transaction(func(tx *gorm.DB) error {
+		err = database.GetDB().Transaction(func(tx *gorm.DB) error {
 			service := NewSettingService(database.NewRepositories(tx).Settings)
 			return service.updateAllSetting(allSetting, code)
 		})
+	} else {
+		err = s.updateAllSetting(allSetting, code)
 	}
-	return s.updateAllSetting(allSetting, code)
+	if err == nil {
+		BumpSettingsRevision()
+	}
+	return err
 }
 
 func (s *SettingService) updateAllSetting(allSetting *entity.AllSetting, code string) error {
@@ -925,11 +931,12 @@ func (s *SettingService) updateAllSetting(allSetting *entity.AllSetting, code st
 	t := reflect.TypeFor[entity.AllSetting]()
 	fields := reflect_util.GetFields(t)
 	errs := make([]error, 0)
+	settings := s.settings()
 	for _, field := range fields {
 		key := field.Tag.Get("json")
 		fieldV := v.FieldByName(field.Name)
 		value := fmt.Sprint(fieldV.Interface())
-		err := s.saveSetting(key, value)
+		err := settings.Save(key, value)
 		if err != nil {
 			errs = append(errs, err)
 		}

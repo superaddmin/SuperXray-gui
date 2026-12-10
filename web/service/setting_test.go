@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"net/http"
 	"path/filepath"
 	"testing"
@@ -114,6 +115,48 @@ func TestSettingServiceUpdateAllSettingRejectsInvalidPanelProxy(t *testing.T) {
 	}
 }
 
+func TestSettingsRevisionStaysAtCommittedVersionDuringBatchWrite(t *testing.T) {
+	setupSettingServiceTestDB(t)
+	db := database.GetDB()
+	service := &SettingService{}
+	before := SettingsRevision()
+	observed := false
+	// Sample the published revision while the write transaction contains a new
+	// port. Another WAL reader still sees the previously committed setting.
+	const callback = "test:settings-revision-before-commit"
+	err := db.Callback().Create().After("gorm:create").Register(callback, func(tx *gorm.DB) {
+		field, ok := tx.Statement.Dest.(*model.Setting)
+		if !ok || field.Key != "subPort" {
+			return
+		}
+		observed = true
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		reader := NewSettingService(database.NewRepositories(db.WithContext(ctx)).Settings)
+		if port, err := reader.GetPort(); err != nil || port != 2053 {
+			t.Errorf("concurrent reader returned port %d, error %v; want old port 2053", port, err)
+		}
+		if got := SettingsRevision(); got != before {
+			t.Errorf("revision during pending transaction = %d, want %d", got, before)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Callback().Create().Remove(callback)
+	next := validAllSettingForServiceTest()
+	next.WebPort = 9555
+	if err := service.UpdateAllSetting(next); err != nil {
+		t.Fatal(err)
+	}
+	if !observed || SettingsRevision() != before+1 {
+		t.Fatalf("transaction observed=%t, committed revision=%d, want %d", observed, SettingsRevision(), before+1)
+	}
+	if port, err := service.GetPort(); err != nil || port != 9555 {
+		t.Fatalf("port after commit = %d, error %v; want 9555", port, err)
+	}
+}
+
 func TestSettingServiceUsesRepositoryBoundary(t *testing.T) {
 	repo := newFakeSettingRepository()
 	repo.settings["webPort"] = &model.Setting{Key: "webPort", Value: "2053"}
@@ -207,6 +250,16 @@ func (r *fakeSettingRepository) Save(key string, value string) error {
 	return nil
 }
 
+func (r *fakeSettingRepository) GetMany(keys []string) ([]*model.Setting, error) {
+	var rows []*model.Setting
+	for _, key := range keys {
+		if row, ok := r.settings[key]; ok {
+			rows = append(rows, row)
+		}
+	}
+	return rows, nil
+}
+
 func (r *fakeSettingRepository) AllExcept(keys ...string) ([]*model.Setting, error) {
 	r.allExceptKeys = append([]string(nil), keys...)
 	excluded := make(map[string]struct{}, len(keys))
@@ -279,8 +332,8 @@ func TestSettingServiceClashAIPolicyValidationAndDefaults(t *testing.T) {
 	if err := svc.UpdateAllSetting(valid); err != nil {
 		t.Fatalf("UpdateAllSetting valid AI policy failed: %v", err)
 	}
-	if SettingsRevision() <= beforeRev {
-		t.Fatalf("SettingsRevision did not increment after UpdateAllSetting")
+	if got := SettingsRevision(); got != beforeRev+1 {
+		t.Fatalf("published %d revisions for one settings transaction, want 1", got-beforeRev)
 	}
 	gotBase, err := svc.GetSubClashRuleProviderBase()
 	if err != nil || gotBase != "https://cdn.example.com/mihomo/" {
