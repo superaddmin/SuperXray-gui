@@ -35,10 +35,7 @@ The Vue 3 operations UI now centers the dashboard, inbound management, outbound 
       </picture>
     </td>
     <td>
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="./media/02-inbounds-dark.png">
-        <img src="./media/02-inbounds-light.png" alt="Inbound list" width="400">
-      </picture>
+      <img src="./media/02-inbounds-light.png" alt="Inbound list" width="400">
     </td>
   </tr>
   <tr>
@@ -47,16 +44,10 @@ The Vue 3 operations UI now centers the dashboard, inbound management, outbound 
   </tr>
   <tr>
     <td>
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="./media/03-add-inbound-dark.png">
-        <img src="./media/03-add-inbound-light.png" alt="Add inbound dialog" width="400">
-      </picture>
+      <img src="./media/03-add-inbound-light.png" alt="Add inbound dialog" width="400">
     </td>
     <td>
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="./media/04-add-client-dark.png">
-        <img src="./media/04-add-client-light.png" alt="Add client dialog" width="400">
-      </picture>
+      <img src="./media/04-add-client-light.png" alt="Add client dialog" width="400">
     </td>
   </tr>
   <tr>
@@ -71,10 +62,7 @@ The Vue 3 operations UI now centers the dashboard, inbound management, outbound 
       </picture>
     </td>
     <td>
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="./media/06-configs-dark.png">
-        <img src="./media/06-configs-light.png" alt="Xray configuration and outbound tools" width="400">
-      </picture>
+      <img src="./media/06-configs-light.png" alt="Xray configuration and outbound tools" width="400">
     </td>
   </tr>
   <tr>
@@ -83,10 +71,7 @@ The Vue 3 operations UI now centers the dashboard, inbound management, outbound 
   </tr>
   <tr>
     <td colspan="2" align="center">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="./media/07-bot-dark.png">
-        <img src="./media/07-bot-light.png" alt="Bot integration configuration" width="400">
-      </picture>
+      <img src="./media/07-bot-light.png" alt="Bot integration configuration" width="400">
     </td>
   </tr>
   <tr>
@@ -148,7 +133,7 @@ The Vue 3 operations UI now centers the dashboard, inbound management, outbound 
 
 ### AI service routing
 
-Clash/Mihomo subscriptions give Claude a dedicated node selector. ChatGPT, Gemini, and Antigravity use the general client rules. The full template's shared rule set covers Antigravity service domains.
+Clash/Mihomo subscriptions default to a dedicated Claude selector. In Settings → Subscription, choose `split` to give Claude, OpenAI, Gemini, and Antigravity separate groups, or `unified` to send their matched traffic through one `AI-STRICT` group. Refresh the client subscription after saving a policy change.
 
 On the server, **Apply AI Routing** sends matching TCP traffic to the `ai-residential` pool and UDP to `blocked`. A new pool rejects connections when its selector finds no candidate. Existing pools retain an explicitly configured fallback. Gateway rules take precedence in either generation order. The OpenAI entry (`11801`) covers ChatGPT and its content domains. The Anthropic entry (`11802`) includes Claude attachments at `claudeusercontent.com`. The Gemini entry (`11803`) includes its login and token endpoints. Both that entry and the shared residential rules cover Antigravity's `daily-cloudcode-pa.googleapis.com` requests. [AI routing and residential egress guide](docs/ai-routing-and-residential-egress.md)
 
@@ -168,7 +153,7 @@ To pin the current release:
 bash <(curl -Ls https://raw.githubusercontent.com/superaddmin/SuperXray-gui/main/install.sh) v3.7.8
 ```
 
-The installer prepares the required Linux packages (`cron`/`cronie`, `curl`, `tar`, `tzdata`, `socat`, `ca-certificates`, `openssl`), downloads the matching GitHub Release asset, and prints the generated username, password, panel port, and `webBasePath` at the end. Official binary assets are currently published for Linux `amd64` and `arm64`.
+The installer downloads the matching Linux `amd64` or `arm64` release. With a fresh database it generates credentials and uses port `2053` and `/super/`. An explicitly stored empty or root path triggers path initialization. Keep any generated credentials and use the address reported for your installation. [Installer behavior](docs/deployment.md#42-安装过程中的关键选择)
 
 ### Docker / GHCR
 

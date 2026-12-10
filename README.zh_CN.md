@@ -34,7 +34,7 @@
 - [技术栈](#-技术栈)
 - [项目结构](#-项目结构)
 - [本地开发](#-本地开发)
-- [配置说明](#-配置说明)
+- [配置说明](#配置说明)
 - [技术文档](#-技术文档)
 - [常见问题](#-常见问题)
 - [致谢与支持](#-致谢与支持)
@@ -52,11 +52,11 @@
 | VLESS | 轻量级协议，支持 XTLS/Reality |
 | Trojan | 基于 TLS 的协议 |
 | Shadowsocks | 经典代理协议 |
-| Hysteria (v1/v2) | 基于 QUIC 的高性能协议 |
+| Hysteria2 | 基于 QUIC，使用 TLS，配置版本为 `2` |
 | WireGuard | VPN 隧道协议 |
-| HTTP / Socks | 代理协议 |
+| HTTP | HTTP 代理入站 |
 | Mixed | 混合代理（HTTP + Socks） |
-| Dokodemo-door | 任意门（透明代理） |
+| Tunnel / Tun | 转发入站 / 系统虚拟网络接口 |
 
 ### 核心功能
 
@@ -66,7 +66,7 @@
 - 📱 **Telegram Bot**：通过 Bot 管理服务器、接收通知、自动备份
 - 🔗 **订阅服务**：支持 Base64、JSON、Clash/Mihomo 三种订阅格式，入站列表可导出单入站或全量订阅链接
 - 🔐 **安全特性**：TOTP 双因素认证、LDAP 集成、fail2ban 防暴力破解
-- 🌐 **国际化**：支持 13 种语言
+- 🌐 **国际化**：Vue 面板支持简体中文和英语，服务端另有 13 份翻译资源
 - 🔄 **扩展集成**：Cloudflare WARP、NordVPN、自定义 GeoIP/GeoSite、Xray 出站健康检测与域名级智能分流配置
 - 🧭 **Gateway 出口 MVP**：新 UI 的 Xray 工作区提供 Gateway 出口入口，可生成 Xray 兼容 SOCKS5 入站与 CSV 登记清单，区分 `listenHost` 与 `manifestHost`
 - 🐳 **容器化**：完整的 Docker 支持，一键部署
@@ -124,7 +124,7 @@ bash <(curl -Ls https://raw.githubusercontent.com/superaddmin/SuperXray-gui/main
 bash <(curl -Ls https://raw.githubusercontent.com/superaddmin/SuperXray-gui/main/install.sh) v3.7.8
 ```
 
-一键脚本会自动安装基础依赖，下载匹配架构的 GitHub Release 包，并在安装结束时输出随机生成的用户名、密码、面板端口和 `webBasePath`。这段输出只出现一次，请保存到密码管理器。当前官方 Release 二进制包覆盖 Linux `amd64` 与 `arm64`。
+一键脚本安装基础依赖和匹配架构的 GitHub Release 包。全新数据库默认生成账号，沿用端口 `2053` 和路径 `/super/`。请保存生成的凭据，按终端提示访问。Release 工作流打包 Linux `amd64` 与 `arm64`。
 
 ---
 
@@ -136,11 +136,11 @@ bash <(curl -Ls https://raw.githubusercontent.com/superaddmin/SuperXray-gui/main
 bash <(curl -Ls https://raw.githubusercontent.com/superaddmin/SuperXray-gui/main/install.sh)
 ```
 
-**支持的操作系统**：Ubuntu 16.04+、Debian 9+、CentOS 7+、Arch Linux、Alpine
+安装脚本按 Debian/Ubuntu、RHEL 系、Arch 系和 Alpine 等发行版选择包管理器。部署前确认目标系统能运行对应架构的 Release 二进制。[系统与工具要求](docs/deployment.md#3-服务器准备)
 
 **脚本会安装的基础依赖**：`cron` / `cronie` / `dcron`、`curl`、`tar`、`tzdata`、`socat`、`ca-certificates`、`openssl`。不同发行版的包名略有差异，详见 [部署指南](docs/deployment.md)。
 
-**安装后的安全信息**：脚本检测到默认账号、默认路径或未配置证书时，会引导生成随机用户名、强密码、随机端口、随机 `webBasePath` 并配置 SSL。请以终端最终输出的访问地址为准，不要假设固定端口或固定账号。
+升级已有实例时，安装器分别检查账号、已存路径和证书，按已有配置决定是否生成新值。[安装分支与端口选择](docs/deployment.md#42-安装过程中的关键选择)
 
 **安装后管理命令**：
 
@@ -203,19 +203,7 @@ services:
 
 ### 方式三：手动构建
 
-```bash
-# 克隆仓库
-git clone https://github.com/superaddmin/SuperXray-gui.git
-cd SuperXray-gui
-
-# 编译（需要 Go 1.27.4 和 CGO）
-CGO_ENABLED=1 go build -ldflags "-w -s" -o x-ui main.go
-
-# 运行
-./x-ui run
-```
-
-源码构建还需要系统提供 C 编译工具链（如 `gcc` / `build-essential` / `pkg-config`）。如需部署完整运行目录，请运行 `DockerInit.sh <amd64|arm64>` 下载 Xray-core 与 GeoIP/GeoSite 数据文件，或直接使用 GitHub Release 中的 `x-ui-linux-amd64.tar.gz` / `x-ui-linux-arm64.tar.gz`。
+先在 `frontend/` 执行 `npm ci && npm run build`，再到根目录执行 `CGO_ENABLED=1 go build -o build/x-ui ./main.go`。面板运行还需要目标平台的 Xray 核心和 Geo 数据。完整安装和账号初始化见 [Ubuntu 源码构建](docs/deployment.md#83-方案-b在-ubuntu-目标服务器上源码构建) 与 [首次启动](docs/deployment.md#85-写入环境配置并启动服务)。
 
 ---
 
@@ -249,17 +237,17 @@ CGO_ENABLED=1 go build -ldflags "-w -s" -o x-ui main.go
 
 | 格式 | 地址 | 适用客户端 | 当前支持的协议 |
 |------|------|-----------|----------------|
-| Base64 / Plain URI | `http://<IP>:2096/sub/<subid>` | V2rayN、Shadowrocket、支持标准分享链接的客户端 | VMess、VLESS、Trojan、Shadowsocks、Hysteria、Hysteria2；HTTP 输出 HTTP proxy URI，Mixed 输出 SOCKS5 URI；WireGuard 返回独立配置文本 |
-| JSON | `http://<IP>:2096/json/<subid>` | Xray 客户端 | VMess、VLESS、Trojan、Shadowsocks、Hysteria、Hysteria2、WireGuard；HTTP 生成 `protocol: http` outbound，Mixed 生成 `protocol: socks` outbound |
-| Clash | `http://<IP>:2096/clash/<subid>` | Clash/Mihomo | VMess、VLESS、Trojan、Shadowsocks、Hysteria、Hysteria2、WireGuard；HTTP 生成 `type: http` 节点，Mixed 生成 `type: socks5` 节点 |
+| Base64 / Plain URI | `http://<IP>:2096/sub/<subid>` | V2rayN、Shadowrocket、支持标准分享链接的客户端 | VMess、VLESS、Trojan、Shadowsocks、Hysteria2；HTTP 输出 HTTP proxy URI，Mixed 输出 SOCKS5 URI；WireGuard 返回独立配置文本 |
+| JSON | `http://<IP>:2096/json/<subid>` | Xray 客户端 | VMess、VLESS、Trojan、Shadowsocks、Hysteria2、WireGuard；HTTP 生成 `protocol: http` outbound，Mixed 生成 `protocol: socks` outbound |
+| Clash | `http://<IP>:2096/clash/<subid>` | Clash/Mihomo | VMess、VLESS、Trojan、Shadowsocks、Hysteria2、WireGuard；HTTP 生成 `type: http` 节点，Mixed 生成 `type: socks5` 节点 |
 
 > HTTP/Mixed 账号节点覆盖三类入口：Base64 / Plain URI 分别生成 `http://` / `socks5://` URI；JSON 分别生成 `protocol: http` / `protocol: socks` outbound；Clash 分别生成 `type: http` / `type: socks5` 节点。认证账号读取自入站 `settings.accounts`，并按启用状态和有效订阅 ID 匹配。Tunnel 与 Tun 不生成客户端订阅节点。Clash/Mihomo 输出中，其他普通代理协议当前仅生成 TCP、WebSocket、gRPC 传输节点，mKCP、HTTPUpgrade、XHTTP 等传输更适合通过 Xray JSON 或客户端手动配置验证。
 >
-> 默认订阅服务监听 `2096/tcp`，提供 `/sub/`、`/json/`、`/clash/` 三类入口。若直接从公网访问订阅链接，需要在云安全组和系统防火墙放行 `2096/tcp`；更推荐通过 Nginx/Caddy 将订阅路径反向代理到统一的 `443/tcp`。
+> 默认订阅服务监听 `2096/tcp`，`/sub/` 与 `/clash/` 默认启用，`/json/` 需启用 JSON 订阅并重启面板。若直接从公网访问订阅链接，需要在云安全组和系统防火墙放行 `2096/tcp`；更推荐通过 Nginx/Caddy 将订阅路径反向代理到统一的 `443/tcp`。
 
 ### AI 服务分流
 
-Clash/Mihomo 订阅在客户端选节点。Claude 域名优先使用只含代理节点的 `CLAUDE` 组，ChatGPT、Gemini 和 Antigravity 按通用规则选路。完整模板的共享规则集覆盖 Antigravity 的服务域名。服务端可以再按域名或 Gateway 入站选择最终出口。
+Clash/Mihomo 默认只为 Claude 创建专用策略组。在订阅设置中选择 `split` 可分别为 Claude、OpenAI、Gemini 和 Antigravity 创建策略组，选择 `unified` 则合并到 `AI-STRICT`。保存策略后刷新客户端订阅。服务端再按域名或 Gateway 入站选择最终出口。
 
 | 服务 | 服务端路由覆盖 |
 |---|---|
@@ -288,8 +276,7 @@ Xray `26.11.9` 的本地回环对照中，改前和改后各 50 次模拟 Claude
 | VLESS | 支持 | UUID 与 flow/TLS 约束校验 | 支持 | 支持 Base64/JSON/Clash | 主路径完整，Reality/XTLS 参数需与客户端能力匹配 |
 | Trojan | 支持 | password 必填校验 | 支持 | 支持 Base64/JSON/Clash | 主路径完整，TLS 参数需按客户端要求配置 |
 | Shadowsocks | 支持 | method/password/client 约束校验 | 支持 | 支持 Base64/JSON/Clash | 主路径完整，需选择客户端兼容的加密方法 |
-| Hysteria | 支持 | auth 必填且要求 TLS | 支持 | 支持 Base64/JSON/Clash | 主路径完整，依赖客户端 Hysteria v1 支持 |
-| Hysteria2 | 支持 | auth 必填且要求 TLS | 支持 | 支持 Base64/JSON/Clash | 主路径完整，依赖客户端 Hysteria2 支持 |
+| Hysteria2 | `hysteria` 与 `hysteria2` 均识别为 v2 | auth 必填且要求 TLS，显式非 v2 配置会被拒绝 | 支持 | 支持 Base64/JSON/Clash | 需支持 Hysteria2 的客户端 |
 | WireGuard | 支持 | 基础字段透传，订阅侧按 peer 输出 | 支持 | 支持 WireGuard 配置、JSON、Clash | 可运行，客户端导入方式与普通代理协议不同 |
 | Tunnel | 支持 | 后端轻校验，主要依赖 Xray 运行时校验 | 支持 | 不支持 | 可作为入站规则保存和运行，不生成客户端订阅节点 |
 | HTTP | 支持 | 后端轻校验，主要依赖 Xray 运行时校验 | 支持 | 支持 Base64/Plain URI、JSON、Clash | URI 为 `http://`；JSON 为 `protocol: http` outbound；Clash 为 `type: http`；账号来自 `settings.accounts` |
@@ -306,9 +293,9 @@ Xray `26.11.9` 的本地回环对照中，改前和改后各 50 次模拟 Claude
 |------|------|------|
 | Go | 1.27.4 | 后端开发语言 |
 | Gin | v1.12.0 | HTTP Web 框架 |
-| GORM | v1.31.1 | ORM 框架 |
+| GORM | v1.31.2 | ORM 框架 |
 | SQLite | - | 嵌入式数据库 |
-| Xray-core | v26.3.27 | 代理核心引擎 |
+| Xray-core | v26.11.9 | Release 和 Docker 附带的代理核心，Go API 类型版本另由 `go.mod` 锁定 |
 | robfig/cron | v3.0.x | 定时任务调度 |
 | gorilla/websocket | - | WebSocket 通信 |
 | telego | - | Telegram Bot API |
@@ -320,12 +307,12 @@ Xray `26.11.9` 的本地回环对照中，改前和改后各 50 次模拟 Claude
 | 技术 | 版本 | 用途 |
 |------|------|------|
 | Vue | 3.5 | 组件与响应式 UI |
-| Vite | 8.0 | 开发服务器与生产构建 |
+| Vite | 8.2 | 开发服务器与生产构建 |
 | TypeScript | 6.0 | 类型系统 |
 | Pinia | 3.0 | 前端状态管理 |
 | Vue Router | 4.6 | 面板路由 |
 | Ant Design Vue | 4.2 | UI 组件库 |
-| Axios | 1.16 | HTTP 客户端 |
+| Axios | 1.20 | HTTP 客户端 |
 
 ### DevOps
 
@@ -399,14 +386,11 @@ cd ..
 ### 运行调试
 
 ```bash
-# 1. 创建数据目录
-mkdir -p x-ui
-
-# 2. 配置环境变量
-cp .env.example .env
-
-# 3. 启动 Go 后端
-XUI_DEBUG=true go run main.go
+# 使用同一数据库目录初始化开发账号和启动面板
+export XUI_DB_FOLDER="$PWD/x-ui" XUI_LOG_FOLDER="$PWD/log" XUI_DEBUG=true
+# 仅在空库首次登录前执行
+go run ./main.go setting -username '<用户名>' -password '<强密码>'
+go run ./main.go
 ```
 
 Vue 页面热更新由 Vite 提供，请在另一个终端运行：
@@ -425,7 +409,7 @@ npm run build
 cd ..
 
 # 再构建 Go 二进制
-CGO_ENABLED=1 go build -ldflags "-w -s" -o x-ui main.go
+CGO_ENABLED=1 go build -ldflags "-w -s" -o build/x-ui ./main.go
 
 # Docker 构建
 docker build -t superxray-gui .
@@ -470,31 +454,21 @@ python scripts/secret_scan.py
 
 ---
 
-## ⚙️ 配置说明
+## 配置说明
 
 ### 环境变量
 
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
 | `XUI_DEBUG` | `false` | 启用调试模式 |
-| `XUI_LOG_LEVEL` | `info` | 日志级别 (debug/info/warning/error) |
-| `XUI_DB_FOLDER` | `x-ui` | 数据库文件目录 |
-| `XUI_LOG_FOLDER` | `x-ui` | 日志文件目录 |
-| `XUI_BIN_FOLDER` | `x-ui` | 二进制文件目录 |
+| `XUI_LOG_LEVEL` | `info` | 日志级别（debug/info/notice/warning/error） |
+| `XUI_DB_FOLDER` | Linux `/etc/x-ui`，Windows 通常为可执行文件目录 | 数据库目录，Windows `go run` 临时构建回退到工作目录 |
+| `XUI_LOG_FOLDER` | Linux `/var/log/x-ui`，Windows `./log` | 日志目录 |
+| `XUI_BIN_FOLDER` | `bin` | Xray 核心和运行资产目录 |
 
 ### CLI 命令
 
-```bash
-x-ui run                                    # 运行面板
-x-ui setting -show                          # 显示当前设置
-x-ui setting -port 2053                     # 设置端口
-x-ui setting -username admin -password xxx  # 设置用户名和密码
-x-ui setting -webCert /path/cert.pem        # 设置 SSL 证书
-x-ui setting -tgbottoken TOKEN              # 设置 TG Bot Token
-x-ui setting -enabletgbot true              # 启用 TG Bot
-x-ui cert -reset                            # 重置证书
-x-ui migrate                                # 数据库迁移
-```
+脚本安装后，`x-ui` 是管理菜单，`/usr/local/x-ui/x-ui` 是接受 `setting`、`cert`、`migrate` 的面板程序。证书路径需用 `cert -webCert … -webCertKey …` 成对设置。Docker 使用容器内的 `/app/x-ui`。[设置与证书命令](docs/deployment.md#45-常用管理命令)
 
 ### 面板设置
 
@@ -531,7 +505,7 @@ x-ui migrate                                # 数据库迁移
 <summary><strong>如何修改面板端口？</strong></summary>
 
 ```bash
-x-ui setting -port 新端口号
+/usr/local/x-ui/x-ui setting -port 2053  # 替换为目标端口
 x-ui restart
 ```
 
@@ -544,7 +518,8 @@ x-ui restart
 
 方式一：通过 CLI
 ```bash
-x-ui cert -webCert /path/to/cert.pem -webCertKey /path/to/key.pem
+/usr/local/x-ui/x-ui cert -webCert /path/to/cert.pem -webCertKey /path/to/key.pem
+x-ui restart
 ```
 
 方式二：通过面板 **设置 → 面板设置** 中配置证书路径。
@@ -564,13 +539,7 @@ x-ui cert -webCert /path/to/cert.pem -webCertKey /path/to/key.pem
 <details>
 <summary><strong>如何备份数据？</strong></summary>
 
-```bash
-# 手动备份
-cp /etc/x-ui/x-ui.db /backup/x-ui-$(date +%Y%m%d).db
-
-# 通过 TG Bot 自动备份
-# 在面板设置中启用 TG Bot 自动备份
-```
+运行中的面板可用数据库导出功能获取包含已提交流量的 SQLite 快照。离线备份应停止写入，再复制完整数据库目录和证书。恢复步骤按 systemd 和 Docker 部署区分。[备份与恢复](docs/deployment.md#10-备份与恢复)
 
 </details>
 
@@ -578,7 +547,7 @@ cp /etc/x-ui/x-ui.db /backup/x-ui-$(date +%Y%m%d).db
 <summary><strong>Xray 启动失败怎么办？</strong></summary>
 
 1. 在面板中查看 Xray 日志（Xray 配置页面 → 日志）
-2. 检查端口是否被占用：`ss -tlnp | grep <端口号>`
+2. 用 `ss -lntup` 查看目标 TCP 或 UDP 端口及占用进程
 3. 检查配置文件格式是否正确
 4. 尝试重启 Xray：面板首页 → 重启 Xray
 
