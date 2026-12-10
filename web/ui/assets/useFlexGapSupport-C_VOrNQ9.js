@@ -1,0 +1,1 @@
+import{Xn as e,_r as t}from"./button-D0Ma7Snl.js";import{a as n}from"./input-CYSkInpB.js";var r=(()=>{let r=t(!1);return e(()=>{r.value=n()}),r});export{r as t};

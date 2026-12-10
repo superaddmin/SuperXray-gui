@@ -544,9 +544,10 @@ test.describe("new Vue UI and API baseline", () => {
     const routingRules = page.locator(".form-section").filter({
       has: page.getByRole("heading", { name: "Routing Rules", exact: true }),
     });
-    await routingRules.getByRole("row").filter({
+    const editRule = routingRules.getByRole("row").filter({
       has: page.getByRole("cell", { name: "direct", exact: true }),
-    }).getByRole("button", { name: /\bEdit$/ }).click();
+    }).getByRole("button", { name: /\bEdit$/ });
+    await editRule.click();
     const dialog = page.getByRole("dialog", { name: "Routing Rule Editor" });
     const tags = dialog.getByRole("combobox");
     await tags.click();
@@ -563,6 +564,14 @@ test.describe("new Vue UI and API baseline", () => {
       ...draft,
       routing: { rules: [{ ...rule, inboundTag: ["historical,tag", "dns-global", "dns-server", "panel-tag", "template-tag", "pasted-first", "pasted-second", "custom-tag"] }] },
     });
+    await editRule.click();
+    await tags.fill("click-to-save");
+    await dialog.getByRole("button", { name: "OK" }).click();
+    await expect(dialog).toBeHidden();
+    expect(JSON.parse(await editor.inputValue()).routing.rules[0].inboundTag).toEqual([
+      "historical,tag", "dns-global", "dns-server", "panel-tag", "template-tag",
+      "pasted-first", "pasted-second", "custom-tag", "click-to-save",
+    ]);
   });
 
   test("single inbound traffic reset uses the counter endpoint and preserves configuration", async ({ page }) => {

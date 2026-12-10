@@ -1046,7 +1046,10 @@
             aria-label="Inbound Tags"
             allow-clear
             :options="routingInboundTagOptions"
+            :search-value="routingTagDraft"
             :token-separators="[',', '\n']"
+            @search="routingTagDraft = $event"
+            @keydown.tab="commitRoutingTagDraft"
           />
         </AFormItem>
         <AFormItem label="Users">
@@ -1312,6 +1315,7 @@ const editingReverseIndex = ref<number | null>(null);
 const outboundEditor = reactive<OutboundEditorForm>(createOutboundEditor());
 const residentialIpEditor = reactive<ResidentialIpEditorForm>(createResidentialIpEditor());
 const routingRuleEditor = reactive<RoutingRuleEditorForm>(createRoutingRuleEditor());
+const routingTagDraft = ref('');
 const dnsServerEditor = reactive<DnsServerEditorForm>(createDnsServerEditor());
 const fakeDnsEditor = reactive<FakeDnsEditorForm>(createFakeDnsEditor());
 const balancerEditor = reactive<BalancerEditorForm>(createBalancerEditor());
@@ -1596,6 +1600,7 @@ const selectedRoutingInboundTags = computed({
     ]);
     const normalized = tags.map((tag) => (exact.has(tag) ? tag : tag.trim()));
     routingRuleEditor.inboundTags = [...new Set(normalized.filter(Boolean))];
+    routingTagDraft.value = '';
   },
 });
 const dnsServerRows = computed(() => getDnsServerRows(parsedConfig.value));
@@ -1991,6 +1996,7 @@ function openResidentialIpModal(index?: number) {
 }
 
 function openRoutingRuleModal(index?: number) {
+  routingTagDraft.value = '';
   const row = typeof index === 'number' ? routingRuleRows.value[index] : null;
   editingRoutingRuleIndex.value = typeof index === 'number' ? index : null;
   Object.assign(routingRuleEditor, createRoutingRuleEditor(), {
@@ -2143,12 +2149,20 @@ async function testResidentialIpOutbound(index: number) {
   }
 }
 
+function commitRoutingTagDraft() {
+  if (routingTagDraft.value) {
+    selectedRoutingInboundTags.value = [...routingRuleEditor.inboundTags, routingTagDraft.value];
+  }
+}
+
 function submitRoutingRuleModal() {
   const current = requireParsedTemplateObject();
   if (!current) {
     return;
   }
   try {
+    // The tag select may still have editable text when the dialog's OK event fires.
+    commitRoutingTagDraft();
     const next = upsertRoutingRule(current, editingRoutingRuleIndex.value, routingRuleEditor);
     applyTemplateConfig(next);
     routingRuleModalOpen.value = false;
