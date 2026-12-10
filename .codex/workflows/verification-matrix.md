@@ -34,7 +34,7 @@ python scripts/secret_scan.py
 ## E2E 环境变量
 
 ```powershell
-$env:SUPERXRAY_E2E_BASE_URL = "http://127.0.0.1:<port>/<webBasePath>/panel/"
+$env:SUPERXRAY_E2E_BASE_URL = "http://127.0.0.1:<port>/<webBasePath>/"
 $env:SUPERXRAY_E2E_USERNAME = "<username>"
 $env:SUPERXRAY_E2E_PASSWORD = "<password>"
 $env:SUPERXRAY_E2E_RESTART = "1"
@@ -43,7 +43,7 @@ $env:SUPERXRAY_E2E_IMPORT_DB = "1"
 $env:SUPERXRAY_E2E_SUB_URL = "<redacted-subscription-url>"
 ```
 
-真实凭证、面板路径和订阅 URL 不得写入仓库；交接记录只保留占位符。
+测试从 `webBasePath` 拼接 `panel/...` 页面和 API 路径。真实凭证和订阅 URL 通过隔离环境注入，交接记录只保留占位符。
 
 ## 结果记录
 

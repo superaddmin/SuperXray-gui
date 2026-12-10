@@ -12,7 +12,7 @@ Read these sources before changing code or documentation:
 4. `.codex/context/project-map.md` for the compact project map.
 5. The files directly affected by the task and the relevant entry in `.codex/workflows/verification-matrix.md`.
 
-For release work, also read `.github/agentic-workflows/release.md`. For implementation status, use `plans/STATUS.md` rather than historical reports under `docs/superpowers/`.
+For release work, read the [release workflow](../.github/agentic-workflows/release.md). For implementation status, use the [phase status](../plans/STATUS.md).
 
 ## Current facts
 
@@ -38,28 +38,6 @@ Do not hand-edit generated `web/ui` assets. Change `frontend/src`, run the front
 
 Choose the smallest relevant set, then run the broader gate when the change crosses domains.
 
-After npm dependencies are installed, `go list ./...` can discover third-party Go fixtures under `node_modules`. Full Go verification therefore filters those import paths first.
-
-```powershell
-# Go
-$goPackages = @(go list ./... | Where-Object { $_ -notmatch '/node_modules/' })
-if ($LASTEXITCODE -ne 0 -or $goPackages.Count -eq 0) { throw 'go list failed or returned no project packages' }
-go test $goPackages
-go vet $goPackages
-New-Item -ItemType Directory -Force bin | Out-Null
-go build -o bin/SuperXray.exe ./main.go
-
-# Frontend
-Set-Location frontend
-npm ci
-npm run typecheck
-npm run lint
-npm run test
-npm run build
-Set-Location ..
-
-# Repository secrets
-python scripts/secret_scan.py
-```
+Use the [contributor checks](../CONTRIBUTING.md) for the Go package filter, Vue checks, shell tests and secret scan.
 
 Use `npm run e2e` from the repository root only for flows that require browser coverage. Record the commands actually run and their results; never invent verification output.

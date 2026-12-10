@@ -33,8 +33,8 @@ Every releasable commit must satisfy:
 
 `docker.yml` is the container release workflow:
 
-- Trigger only on semantic tags or manual dispatch.
-- Publish `linux/amd64` and `linux/arm64` images to `ghcr.io/superaddmin/superxray-gui`.
+- Build on matching `v*.*.*` tag pushes, manual dispatch, and pull requests touching the paths listed in `docker.yml`.
+- Push `linux/amd64` and `linux/arm64` images to `ghcr.io/superaddmin/superxray-gui` for tag and manual runs. Pull requests perform build validation only.
 - Do not require Docker Hub credentials for the default release path.
 
 `test-arm64.yml` is the ARM64 confidence workflow:

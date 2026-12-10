@@ -31,11 +31,11 @@ The gate checks Git status, semantic versioning, `CHANGELOG.md`, workflow trigge
 - Only tags matching `vX.Y.Z` or `vX.Y.Z-prerelease` may publish GitHub Releases.
 - A release tag must match `config/version` without the leading `v`.
 - `CHANGELOG.md` must contain `## [X.Y.Z]` for the version being released.
-- Release notes must be generated from that CHANGELOG section or by GitHub release-note generation. Do not publish blank releases.
+- The binary release workflow extracts release notes from that CHANGELOG section and fails if it produces an empty file.
 - Linux `amd64` and `arm64` artifacts are mandatory and are the only default binary release targets.
 - Binary release builds must use Ubuntu runners with CGO enabled: native `gcc` for amd64 and `gcc-aarch64-linux-gnu` for arm64.
 - Do not publish Windows or legacy Linux architecture artifacts unless the release policy is explicitly changed.
-- Docker images may be pushed to GHCR on release tags after the binary release gate succeeds.
+- Docker builds run independently on matching release tags, manual dispatch, and pull requests touching the Docker workflow or its listed inputs. Tags and manual runs push images to GHCR.
 
 ## Deployment Steps
 
@@ -50,12 +50,13 @@ git tag -a vX.Y.Z -m "release: vX.Y.Z"
 git push origin vX.Y.Z
 ```
 
-6. Watch `.github/workflows/release.yml`, `.github/workflows/docker.yml`, `.github/workflows/test-arm64.yml`, and CodeQL.
+6. Watch the tag runs of `.github/workflows/release.yml` and `.github/workflows/docker.yml`. Verify the Multi-Arch and CodeQL runs for the branch commit before tagging.
 7. Verify GitHub Releases contains at least:
 
 ```text
 x-ui-linux-amd64.tar.gz
 x-ui-linux-arm64.tar.gz
+SHA256SUMS
 release notes for vX.Y.Z
 ```
 8. Verify GHCR contains the optional multi-arch image `ghcr.io/superaddmin/superxray-gui` for `linux/amd64` and `linux/arm64` when `docker.yml` runs.

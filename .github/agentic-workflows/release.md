@@ -32,8 +32,7 @@ Draft metadata
   -> Push main
   -> Main CI green
   -> Create annotated tag
-  -> Binary release green
-  -> Docker release green
+  -> Verify both independent runs (binary release and Docker)
   -> Public verification
   -> Done
 ```
@@ -46,8 +45,8 @@ Draft metadata
 - Git tag 必须是 `vX.Y.Z` 或 `vX.Y.Z-prerelease`。
 - tag 去掉前缀 `v` 后必须与 `config/version` 完全一致。
 - `CHANGELOG.md` 必须包含 `## [X.Y.Z]` 对应段落。
-- README、docs、安装示例和 Docker 示例不得残留旧版本号。
-- `Release SuperXray` 必须在 PR、分支 push、tag push 阶段执行 `release_gate.py --ci --metadata-only`，提前阻断缺失 `CHANGELOG.md` 版本段、README/docs 旧版本残留和 tag/version 不一致。
+- 当前安装与 Docker 示例应使用目标版本，带日期的历史验证保留当时的版本号。
+- `Release SuperXray` 在 PR、命中路径过滤的分支推送、匹配 `v*.*.*` 的标签推送及手动执行时运行 `release_gate.py --ci --metadata-only`。标签与产品版本的匹配由该门禁核验。
 
 ## 发布前门禁
 
@@ -55,8 +54,6 @@ Draft metadata
 
 ```powershell
 git status --short --branch
-go test ./...
-go vet ./...
 python .codex/skills/superxray-release-cicd/scripts/release_gate.py --tag vX.Y.Z --install-tools
 ```
 
@@ -88,7 +85,7 @@ python .codex/skills/superxray-release-cicd/scripts/release_gate.py --tag vX.Y.Z
    git push origin vX.Y.Z
    ```
 
-9. 监控 tag 触发的 workflow。
+9. 分别监控标签触发的二进制和容器工作流。Docker 工作流独立触发，符合路径过滤的 PR 只构建，匹配标签或手动执行会推送镜像。
 
 ## 发布结果校验
 
@@ -97,6 +94,7 @@ GitHub Release 必须包含：
 ```text
 x-ui-linux-amd64.tar.gz
 x-ui-linux-arm64.tar.gz
+SHA256SUMS
 ```
 
 GHCR 镜像必须至少包含：

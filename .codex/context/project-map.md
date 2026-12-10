@@ -4,7 +4,7 @@
 
 SuperXray-gui 是基于 Go/Gin 的 Xray-core 管理面板。当前代码库处于“新 Vue 3 UI 默认入口 + 旧 HTML UI 已退役 + Phase 9 安全收口 + 风险接受的最小 Phase 10 Core API 入口”状态。
 
-主进程启动两个 HTTP 服务：
+主进程启动管理面板，并根据 `subEnable` 设置决定是否监听订阅端口。
 
 - Web Server：管理面板、新 Vue UI、REST API、WebSocket、设置、Xray 生命周期、后台任务。
 - Sub Server：订阅服务，输出 URI/Base64、Xray JSON、Clash/Mihomo、WireGuard 配置和 diagnose 信息。
@@ -63,7 +63,7 @@ Browser/API Client
 
 - Phase 0-8 已完成新 UI 壳、Go 静态接入、旧 API SDK、只读页面、Xray 生命周期、入站/客户端、设置/订阅/备份和默认入口灰度。
 - Phase 9 聚焦安全收口：CSP/CSRF/XSS、下载鉴权、数据库导入安全、旧 API/数据模型兼容抽检。
-- 本机隔离真实 Xray core 环境已完成 19 条 Playwright 验收，仍缺 CI/第二环境复刻。
+- 2026-05-04 的[准入记录](../../plans/04-ui-first-execution/phase-10-entry-gate-assessment.md)记载当时本机隔离真实 Xray core 的 19 条 Playwright 验收通过。当前版本的通过、跳过和失败数应取自本轮测试报告。
 - Phase 10 已风险接受并强制进入最小后端入口：CoreManager 注册表、`default-xray` 只读观察、`experimental-sing-box` 外部适配器。
 - Phase 10 不放宽旧模型迁移、旧订阅语义、旧 Xray 生命周期和 legacy UI 回退边界。
 
@@ -96,9 +96,6 @@ Browser/API Client
 ## 常用验证命令
 
 ```powershell
-go test ./...
-go vet ./...
-go build -o bin/SuperXray.exe ./main.go
 cd frontend
 npm run typecheck
 npm run lint
@@ -109,6 +106,8 @@ npm run e2e
 python scripts/secret_scan.py
 python .codex/skills/superxray-release-cicd/scripts/release_gate.py --ci --metadata-only
 ```
+
+Go 全量测试、vet 和 Windows 构建命令见 [CONTRIBUTING.md](../../CONTRIBUTING.md)。仓库安装前端依赖后，全量测试需过滤 `node_modules` 下的第三方 Go fixture。
 
 ## AI 配置上下文索引
 

@@ -42,25 +42,27 @@ SOCKS5 订阅链接: https://<PUBLIC_HOST>:<SUB_PORT>/clash/<SOCKS_SUB_ID>
 3. 有效证书环境下全部使用 `https://`，并确认 `subJsonEnable=true`；
 4. SOCKS5 段先给连接参数，再给长期账号自己的 Clash 订阅链接（`/clash/<SOCKS_SUB_ID>`），不附加限时 SOCKS5 链接；
 5. UTC 到期时间由 `expiryTimeMs / 1000` 转换，格式固定为 `YYYY-MM-DD HH:MM:SS`；
-6. 使用 `scripts/render_subscription_delivery.py` 生成文本，避免手工拼接导致路径或时间格式漂移；
+6. 六个订阅链接加面板共七个部署入口。用 GET 核验面板最终登录页或已登录页面，以及各订阅的节点内容。有效期、诊断计数及代理链路需另行实测。
 7. 末尾只附公开的终端侧 DNS/WebRTC 自查外链，不添加浏览器设置或第三方规则，也不把它标成“已验证”。
 
-## 脱敏交付 manifest
+## 交付渲染与审计校验输入
 
-建议每台服务器生成一个本地 JSON，结构如下：
+[交付渲染器](../scripts/render_subscription_delivery.py)读取顶层 `host`、`panel`（url、username、password）、`subscriptions`（main、threeMonth、sixMonth）和 `socks5`（username、password）。`ports.subscription` 默认 2096，`socks5.port` 默认 1080，现场端口不同需显式填入。每个订阅对象和 SOCKS5 账号提供自己的 `subId` 或对应格式的 URL。两个期限另需填写 `expiryTimeMs` 或带时区的 `expiresUtc`。可在受保护的本机目录用 `--redact` 预览字段和期限。
+
+以下是[审计校验器](../scripts/validate_deployment_outputs.py)使用的脱敏示例。示例用虚构日期与计数演示校验格式。交付时填写实际采集的架构、服务、端口、到期时间与诊断计数。
 
 ```json
 {
   "server": {
     "host": "<SERVER_IP>",
-    "arch": "<amd64|arm64>",
+    "arch": "amd64",
     "panelVersion": "<PANEL_VERSION>",
     "xrayVersion": "<XRAY_VERSION>"
   },
   "service": {
-    "systemd": "<active|inactive|failed>",
-    "xray": "<running|stopped|unknown>",
-    "tlsVerified": "<true|false>",
+    "systemd": "active",
+    "xray": "running",
+    "tlsVerified": true,
     "ports": {
       "web": "<WEB_PORT>",
       "subscription": "<SUB_PORT>",
@@ -70,24 +72,24 @@ SOCKS5 订阅链接: https://<PUBLIC_HOST>:<SUB_PORT>/clash/<SOCKS_SUB_ID>
   },
   "subscriptions": {
     "threeMonth": {
-      "expiryTimeMs": "<UNIX_MILLISECONDS>",
-      "expiresUtc": "<ISO8601_UTC>",
+      "expiryTimeMs": 4078684800000,
+      "expiresUtc": "2099-04-01T00:00:00Z",
       "clashUrl": "<REDACTED_SUBSCRIPTION_URL>",
       "diagnostic": {"outputNodes": 1, "skippedNodes": 0}
     },
     "sixMonth": {
-      "expiryTimeMs": "<UNIX_MILLISECONDS>",
-      "expiresUtc": "<ISO8601_UTC>",
+      "expiryTimeMs": 4086547200000,
+      "expiresUtc": "2099-07-01T00:00:00Z",
       "clashUrl": "<REDACTED_SUBSCRIPTION_URL>",
       "diagnostic": {"outputNodes": 1, "skippedNodes": 0}
     }
   },
   "socks5": {
     "host": "<SOCKS_HOST>",
-    "port": "<SOCKS_PORT>",
+    "port": 1080,
     "username": "<SOCKS_USERNAME>",
     "password": "<SOCKS_PASSWORD>",
-    "uri": "socks5://<SOCKS_USERNAME>:<SOCKS_PASSWORD>@<SOCKS_HOST>:<SOCKS_PORT>"
+    "uri": "socks5://<SOCKS_USERNAME>:<SOCKS_PASSWORD>@<SOCKS_HOST>:1080"
   }
 }
 ```
@@ -132,7 +134,7 @@ Mixed 入站最小设置应满足：
 }
 ```
 
-交付时同时给出表单字段和 URI。URI 中的凭据必须 URL 编码；客户端表单中的密码填写原始密码。用交互式账号输入配合 `curl --socks5-hostname` 验证远程 DNS 和实际出口，不能把真实密码写进命令历史或脚本：
+标准交付文本输出表单字段和该账号的 Clash 订阅链接。审计校验器另外检查 SOCKS5 URI。URI 中的用户名和密码分别做 URL 编码，客户端表单填写原值。用交互式输入配合 `curl --socks5-hostname` 验证远程 DNS 和实际出口：
 
 ```bash
 read -r -p 'SOCKS username: ' SOCKS_USERNAME
@@ -143,6 +145,8 @@ unset SOCKS_USERNAME SOCKS_PASSWORD
 ```
 
 ## 服务器巡检证据
+
+对 systemd 部署先用 `systemctl cat x-ui` 核对当前 `ExecStart` 和 `EnvironmentFile`（记录时脱敏）。仓库的 Debian、RHEL、Arch 模板分别读取 `/etc/default/x-ui`、`/etc/sysconfig/x-ui`、`/etc/conf.d/x-ui`。需要迁移时在服务所用数据库目录环境中执行已安装的面板二进制，默认 `/usr/local/x-ui/x-ui migrate`；`/usr/bin/x-ui` 是菜单入口。Alpine 使用 OpenRC。
 
 保留命令和脱敏结果：
 
@@ -159,7 +163,7 @@ Xray 的“启动成功”日志可能以 warning 级别出现；重启竞态也
 
 ## 反向代理要求
 
-订阅服务的公开地址不能依赖请求来源 IP 推断。`/sub/`、`/json/`、`/clash/` 三个 location 都应设置：
+对于 `/sub/`、`/json/`、`/clash/`，请求主机优先取可信直接代理提供的有效 `X-Forwarded-Host`，其次取请求的有效 `Host`。客户端地址头不参与主机选择。以下为标准 HTTPS 端口的反代配置示例；使用非默认外部端口的部署应保留正确的公开端口。
 
 ```nginx
 proxy_set_header Host $host;
@@ -169,7 +173,7 @@ proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 proxy_set_header X-Forwarded-Proto $scheme;
 ```
 
-部署后优先把 `subURI`、`subJsonURI`、`subClashURI` 固定为公开域名/端口，再执行 GET 验证。只看 200 或只看面板页面不够。
+分别核对两项结果。生成分享 URL 时，`BuildURLs` 优先使用对应的 `subURI`、`subJsonURI`、`subClashURI`。订阅正文中的节点地址则按协议生成：例如 Clash 节点优先取有效的 `externalProxy` 目标；未配置该列表时使用具体的入站 `listen`，监听为空或通配地址时使用请求主机。用 GET 回读 YAML 的 `server` 和 `port`，再通过该节点执行连通性验证。[主机与 URL 构造](../../../../sub/subService.go) · [Clash 节点生成](../../../../sub/subClashService.go)
 
 ## 回滚记录
 

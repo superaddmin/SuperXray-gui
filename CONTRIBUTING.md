@@ -7,10 +7,10 @@ Thank you for contributing to SuperXray. Keep changes focused, follow the neares
 Requirements:
 
 - Go `1.27.4` and a C toolchain for CGO/SQLite builds.
-- Node.js and npm compatible with the committed lockfiles.
+- Node.js 22.12 or newer and npm. The root and `frontend/` have separate lockfiles.
 
 ```powershell
-Copy-Item .env.example .env
+if (-not (Test-Path -LiteralPath .env)) { Copy-Item .env.example .env }
 go mod download
 
 # Root Playwright/E2E dependencies
@@ -22,7 +22,7 @@ npm ci
 Set-Location ..
 ```
 
-Start the Go service with `go run ./main.go`. For Vue development, run `npm run dev` from `frontend/`.
+The example `.env` uses Linux storage paths. For local development, set `XUI_DB_FOLDER`, `XUI_LOG_FOLDER`, and `XUI_BIN_FOLDER` to the intended directories before starting `go run ./main.go`. Use that same database directory when initializing a new account. Vite starts with `npm run dev` in `frontend/`. Login and API workflows use the Go-served panel. [Development guide](docs/development.md)
 
 ## Minimum verification
 
@@ -53,7 +53,7 @@ npm run build
 Set-Location ..
 ```
 
-Run `npm run e2e` from the repository root when a browser workflow is affected.
+For browser workflows, install Chromium with `npx playwright install chromium` from the repository root. Set `SUPERXRAY_E2E_BASE_URL`, `SUPERXRAY_E2E_USERNAME`, and `SUPERXRAY_E2E_PASSWORD` for an isolated running panel, then run `npm run e2e`. Tests that require additional configuration or write access have their own gates.
 
 ### Shell and OpenRC
 

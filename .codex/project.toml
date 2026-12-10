@@ -44,7 +44,7 @@ frontend_scope = ["frontend/README.md", "plans/03-ui-design/multi-core-ui-design
 gateway_egress_scope = [
   "docs/ai-routing-and-residential-egress.md",
   "docs/SUPERXRAY_GUI_VPN_LAYER_HANDOFF_CN.md",
-  "docs/superpowers/specs/2026-05-16-phase10-egress-governance-design.md",
+  "plans/STATUS.md",
 ]
 
 [stack.backend]
@@ -56,7 +56,7 @@ entrypoints = ["main.go", "web/web.go", "sub/sub.go"]
 
 [stack.frontend]
 language = "TypeScript"
-frameworks = ["Vue 3.5", "Vite 8", "Pinia 3", "Ant Design Vue 4", "Axios 1.16", "Vue Router 4"]
+frameworks = ["Vue 3.5", "Vite 8", "Pinia 3", "Ant Design Vue 4", "Axios 1.20", "Vue Router 4"]
 source_dir = "frontend/src"
 build_output = "web/ui"
 retired_legacy_ui_dirs = ["web/html", "web/assets"]

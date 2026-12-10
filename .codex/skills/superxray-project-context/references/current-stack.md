@@ -6,7 +6,7 @@
 main.go                 CLI, env, DB init, web/sub server lifecycle
 config/                 version/name/path helpers
 database/               SQLite/GORM init and models
-web/                    panel server, controllers, services, middleware, jobs, websocket, legacy UI
+web/                    panel server, controllers, services, middleware, jobs, websocket
 frontend/               Vue 3/Vite source and tests
 web/ui/                 generated Vite build output embedded by Go
 sub/                    subscription server and protocol outputs
@@ -32,7 +32,7 @@ Frontend:
 
 - Vue 3.5, Vite 8, TypeScript 6.
 - Pinia, Vue Router, Ant Design Vue 4, Axios.
-- Node test through `frontend/package.json`, covering TS tests and legacy JS model tests.
+- Node's test runner executes `frontend/tests/*.test.ts` through `frontend/package.json`.
 
 Release:
 
@@ -51,7 +51,7 @@ Release:
 
 ## Compatibility Contracts
 
-- New UI writes must be readable by legacy UI and old APIs.
+- New UI writes must remain readable by existing APIs, subscription encoders and the Xray config generator.
 - Active inbound writes use `database/model.Inbound`.
 - Client data remains embedded in `Inbound.Settings` JSON.
 - Subscription output reads the legacy model.

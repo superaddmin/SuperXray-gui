@@ -13,8 +13,8 @@ Current anchors:
 
 - Module: `github.com/superaddmin/SuperXray-gui/v2`.
 - Go: `1.27.4` from `go.mod`.
-- Xray runtime distribution: `v26.10.21`; configuration compatibility baseline: `v26.10.10` (`701af60772cd`). The exact Go module pin and gRPC development-version pin are in `go.mod` / `go.sum`.
-- Upstream integration scope, preserved customizations, and unresolved limits: `docs/upstream-3x-ui-v3.10.2-integration.md`. Inventory entries are not proof that every upstream change was ported.
+- For the bundled Xray version, see the download in [DockerInit.sh](DockerInit.sh) and the [Linux release workflow](.github/workflows/release.yml). The Go API types follow the revision pinned in [go.mod](go.mod).
+- See the [upstream sync policy](docs/upstream-sync-policy.md) for integration decisions and the [documentation index](docs/README.md) for dated upstream assessments.
 - Vue source: `frontend/src`; scripts and versions: `frontend/package.json`.
 - Vite output: `web/ui`; Go embedding and routes: `web/ui.go`.
 - Legacy `web/html`, `web/assets`, and `/panel/legacy*` paths are retired.
@@ -39,25 +39,6 @@ Current anchors:
 
 ## Common verification
 
-Installed npm dependencies can contain unrelated Go fixtures, so enumerate project packages and exclude import paths under `node_modules` before full Go tests.
-
-```powershell
-$goPackages = @(go list ./... | Where-Object { $_ -notmatch '/node_modules/' })
-if ($LASTEXITCODE -ne 0 -or $goPackages.Count -eq 0) { throw 'go list failed or returned no project packages' }
-go test $goPackages
-go vet $goPackages
-New-Item -ItemType Directory -Force bin | Out-Null
-go build -o bin/SuperXray.exe ./main.go
-
-Set-Location frontend
-npm ci
-npm run typecheck
-npm run lint
-npm run test
-npm run build
-Set-Location ..
-
-python scripts/secret_scan.py
-```
+Use the [contributor checks](CONTRIBUTING.md) for the Go package filter, Vue checks, shell tests and secret scan.
 
 Release work additionally follows `.github/agentic-workflows/release.md` and its release gate. Report only commands that were actually executed.
