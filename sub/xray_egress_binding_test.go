@@ -116,7 +116,7 @@ func TestTieredProxySelectionPriorityAndResidentialFailSafe(t *testing.T) {
 			GroupType:       entity.ClashAIGroupTypeSelect,
 			ResidentialOnly: true,
 		})
-	cfgStrict, diagStrict := svcStrict.buildClashConfigWithDiagnostics(entries)
+	cfgStrict, diagStrict := svcStrict.buildClashConfigWithDiagnostics(entries, nil)
 	strictMembers := decodeGroupMembers(t, groupMapByName(t, cfgStrict.ProxyGroups)["CLAUDE"])
 	wantStrict := []string{"xray-verified", "clean-tag-claude"}
 	if !slices.Equal(strictMembers, wantStrict) || diagStrict.ResidentialFallbackUsed {
@@ -134,7 +134,7 @@ func TestTieredProxySelectionPriorityAndResidentialFailSafe(t *testing.T) {
 			ResidentialOnly: true,
 		})
 	fallbackEntries := []clashProxyEntry{{Proxy: standardOnly[0]}, {Proxy: standardOnly[1]}}
-	cfgFailSafe, diagFailSafe := svcFallback.buildClashConfigWithDiagnostics(fallbackEntries)
+	cfgFailSafe, diagFailSafe := svcFallback.buildClashConfigWithDiagnostics(fallbackEntries, nil)
 	failSafeMembers := decodeGroupMembers(t, groupMapByName(t, cfgFailSafe.ProxyGroups)["CLAUDE"])
 	if !diagFailSafe.ResidentialFallbackUsed || !slices.Equal(failSafeMembers, []string{"plain-vps-1", "plain-vps-2"}) {
 		t.Fatalf("Fail-Safe members=%v fallback=%v", failSafeMembers, diagFailSafe.ResidentialFallbackUsed)
@@ -162,7 +162,7 @@ func TestDiagnoseClashSubscriptionReportsConflictsPlaceholdersAndRestart(t *test
 			DnsFollowAiGroup: true,
 		})
 
-	diag := diagnoseClashSubscription([]*model.Inbound{inbound}, client.SubID, subscriptionFormatClash, clashSvc, true)
+	diag := diagnoseClashSubscription([]*model.Inbound{inbound}, client.SubID, "diagnostic.local", clashSvc, true)
 	if diag.AIPolicy == nil {
 		t.Fatal("expected AIPolicy diagnostics for clash format")
 	}

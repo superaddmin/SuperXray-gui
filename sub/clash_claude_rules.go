@@ -4,6 +4,8 @@ import (
 	_ "embed"
 	"slices"
 	"strings"
+
+	"github.com/superaddmin/SuperXray-gui/v2/database/model"
 )
 
 //go:embed rules/claude.txt
@@ -18,11 +20,11 @@ func (s *SubClashService) buildClashConfig(proxies []map[string]any) ClashConfig
 }
 
 func (s *SubClashService) buildClashConfigFromEntries(rawEntries []clashProxyEntry) ClashConfig {
-	config, _ := s.buildClashConfigWithDiagnostics(rawEntries)
+	config, _ := s.buildClashConfigWithDiagnostics(rawEntries, nil)
 	return config
 }
 
-func (s *SubClashService) buildClashConfigWithDiagnostics(rawEntries []clashProxyEntry) (ClashConfig, ClashAIPolicyDiagnostic) {
+func (s *SubClashService) buildClashConfigWithDiagnostics(rawEntries []clashProxyEntry, counts map[*model.Inbound]generatedNodeCount) (ClashConfig, ClashAIPolicyDiagnostic) {
 	opts := normalizeClashAIPolicyOptions(s.aiPolicy)
 	egress := ParseXrayEgressProfile(s.xrayTemplateJSON)
 
@@ -54,6 +56,14 @@ func (s *SubClashService) buildClashConfigWithDiagnostics(rawEntries []clashProx
 			proxy["name"] = uniqueName
 		}
 		proxies = append(proxies, proxy)
+		if counts != nil {
+			count := counts[rawEntry.Inbound]
+			count.total++
+			if udp, _ := proxy["udp"].(bool); udp {
+				count.udp++
+			}
+			counts[rawEntry.Inbound] = count
+		}
 		proxyNames = append(proxyNames, uniqueName)
 
 		entry := classifyProxyEntry(rawEntry.Inbound, proxy, egress)

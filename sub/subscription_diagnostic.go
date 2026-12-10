@@ -15,6 +15,7 @@ type SubscriptionDiagnostic struct {
 	SupportedFormats    []string                     `json:"supportedFormats"`
 	SupportedProtocols  []string                     `json:"supportedProtocols"`
 	TotalInbounds       int                          `json:"totalInbounds"`
+	NodeCountBasis      string                       `json:"nodeCountBasis"`
 	OutputNodes         int                          `json:"outputNodes"`
 	SkippedNodes        int                          `json:"skippedNodes"`
 	UDPCapableNodes     int                          `json:"udpCapableNodes"`
@@ -31,10 +32,49 @@ type SubscriptionDiagnosticSkip struct {
 	Reason    string `json:"reason"`
 }
 
-// diagnoseSubscriptionInbounds 根据订阅格式统计入站可输出节点数、跳过数量和可读原因。
-func diagnoseSubscriptionInbounds(inbounds []*model.Inbound, subId string, format subscriptionFormat) SubscriptionDiagnostic {
+type generatedNodeCount struct {
+	total int
+	udp   int
+}
+
+// linkNodeCount counts external proxy URIs individually and each multiline WireGuard profile once.
+func (s *SubService) linkNodeCount(inbound *model.Inbound, subId string) int {
+	links, _, _ := s.buildLinks([]*model.Inbound{inbound}, subId)
+	if inbound.Protocol == model.WireGuard {
+		return len(links)
+	}
+	count := 0
+	for _, group := range links {
+		for line := range strings.SplitSeq(group, "\n") {
+			if strings.TrimSpace(line) != "" {
+				count++
+			}
+		}
+	}
+	return count
+}
+
+func countProtocolNodes(inbounds []*model.Inbound, render func(*model.Inbound) int) map[*model.Inbound]generatedNodeCount {
+	counts := make(map[*model.Inbound]generatedNodeCount, len(inbounds))
+	for _, inbound := range inbounds {
+		if inbound == nil {
+			continue
+		}
+		// Fallback resolution may modify the request-scoped copy during generation.
+		working := *inbound
+		count := generatedNodeCount{total: render(&working)}
+		if count.total > 0 && subscriptionNodeUDPCapable(&working) {
+			count.udp = count.total
+		}
+		counts[inbound] = count
+	}
+	return counts
+}
+
+func diagnoseSubscriptionInbounds(inbounds []*model.Inbound, subId string, format subscriptionFormat, counts map[*model.Inbound]generatedNodeCount) SubscriptionDiagnostic {
 	diagnostic := SubscriptionDiagnostic{
 		SubID:              subId,
+		NodeCountBasis:     "generated",
 		Format:             string(format),
 		SupportedFormats:   supportedSubscriptionFormats(),
 		SupportedProtocols: supportedSubscriptionProtocols(),
@@ -45,90 +85,20 @@ func diagnoseSubscriptionInbounds(inbounds []*model.Inbound, subId string, forma
 		return diagnostic
 	}
 
-	service := &SubService{remarkModel: "-ieo"}
 	for _, inbound := range inbounds {
-		if inbound == nil {
-			diagnostic.SkippedNodes++
-			diagnostic.SkipReasons = append(diagnostic.SkipReasons, SubscriptionDiagnosticSkip{Reason: "inbound is nil"})
+		count := counts[inbound]
+		if count.total > 0 {
+			diagnostic.OutputNodes += count.total
+			diagnostic.UDPCapableNodes += count.udp
+			diagnostic.UDPUnsupportedNodes += count.total - count.udp
 			continue
 		}
-		supported := slicesContainsProtocol(subscriptionClientProtocols(), inbound.Protocol) || slicesContainsProtocol(subscriptionPeerProtocols(), inbound.Protocol)
-		if !supported {
-			diagnostic.SkippedNodes++
-			diagnostic.SkipReasons = append(diagnostic.SkipReasons, SubscriptionDiagnosticSkip{
-				InboundID: inbound.Id,
-				Protocol:  string(inbound.Protocol),
-				Reason:    "protocol is not supported by subscription output",
-			})
-			continue
+		skip := SubscriptionDiagnosticSkip{Reason: "inbound is nil"}
+		if inbound != nil {
+			skip = SubscriptionDiagnosticSkip{InboundID: inbound.Id, Protocol: string(inbound.Protocol), Reason: noOutputReason(inbound, subId)}
 		}
-
-		if inbound.Protocol == model.WireGuard {
-			peers, err := wireguardPeersBySubID(inbound, subId)
-			if err != nil || len(peers) == 0 {
-				diagnostic.SkippedNodes++
-				diagnostic.SkipReasons = append(diagnostic.SkipReasons, SubscriptionDiagnosticSkip{
-					InboundID: inbound.Id,
-					Protocol:  string(inbound.Protocol),
-					Reason:    "no enabled WireGuard peer matches this subscription id",
-				})
-				continue
-			}
-			diagnostic.OutputNodes += len(peers)
-			diagnostic.UDPCapableNodes += len(peers)
-			continue
-		}
-		if isProxyAccountProtocol(inbound.Protocol) {
-			accounts, err := proxyAccountsBySubID(inbound, subId)
-			if err != nil || len(accounts) == 0 {
-				diagnostic.SkippedNodes++
-				diagnostic.SkipReasons = append(diagnostic.SkipReasons, SubscriptionDiagnosticSkip{
-					InboundID: inbound.Id,
-					Protocol:  string(inbound.Protocol),
-					Reason:    "no enabled proxy account matches this subscription id",
-				})
-				continue
-			}
-			diagnostic.OutputNodes += len(accounts)
-			if subscriptionNodeUDPCapable(inbound) {
-				diagnostic.UDPCapableNodes += len(accounts)
-			} else {
-				diagnostic.UDPUnsupportedNodes += len(accounts)
-			}
-			continue
-		}
-
-		clients, err := service.inboundService.GetClients(inbound)
-		if err != nil || len(clients) == 0 {
-			diagnostic.SkippedNodes++
-			diagnostic.SkipReasons = append(diagnostic.SkipReasons, SubscriptionDiagnosticSkip{
-				InboundID: inbound.Id,
-				Protocol:  string(inbound.Protocol),
-				Reason:    "no readable clients found in inbound settings",
-			})
-			continue
-		}
-		matched := 0
-		for _, client := range clients {
-			if client.Enable && client.SubID == subId {
-				matched++
-			}
-		}
-		if matched == 0 {
-			diagnostic.SkippedNodes++
-			diagnostic.SkipReasons = append(diagnostic.SkipReasons, SubscriptionDiagnosticSkip{
-				InboundID: inbound.Id,
-				Protocol:  string(inbound.Protocol),
-				Reason:    "no enabled client matches this subscription id",
-			})
-			continue
-		}
-		diagnostic.OutputNodes += matched
-		if subscriptionNodeUDPCapable(inbound) {
-			diagnostic.UDPCapableNodes += matched
-		} else {
-			diagnostic.UDPUnsupportedNodes += matched
-		}
+		diagnostic.SkipReasons = append(diagnostic.SkipReasons, skip)
+		diagnostic.SkippedNodes++
 	}
 
 	if diagnostic.OutputNodes == 0 {
@@ -143,20 +113,45 @@ func diagnoseSubscriptionInbounds(inbounds []*model.Inbound, subId string, forma
 	return diagnostic
 }
 
+func noOutputReason(inbound *model.Inbound, subId string) string {
+	const formatReason = "target format produced no nodes for this inbound"
+	switch {
+	case inbound.Protocol == model.WireGuard:
+		if peers, _ := wireguardPeersBySubID(inbound, subId); len(peers) == 0 {
+			return "no enabled WireGuard peer matches this subscription id"
+		}
+	case isProxyAccountProtocol(inbound.Protocol):
+		if accounts, _ := proxyAccountsBySubID(inbound, subId); len(accounts) == 0 {
+			return "no enabled proxy account matches this subscription id"
+		}
+	case slicesContainsProtocol(subscriptionStandardClientProtocols(), inbound.Protocol):
+		var service SubService
+		clients, err := service.inboundService.GetClients(inbound)
+		if err != nil || len(clients) == 0 {
+			return "no readable clients found in inbound settings"
+		}
+		for _, client := range clients {
+			if client.Enable && client.SubID == subId {
+				return formatReason
+			}
+		}
+		return "no enabled client matches this subscription id"
+	default:
+		return "protocol is not supported by subscription output"
+	}
+	return formatReason
+}
+
 func diagnoseClashSubscription(
 	inbounds []*model.Inbound,
-	subId string,
-	format subscriptionFormat,
+	subId, host string,
 	clashService *SubClashService,
 	pendingRestart bool,
 ) SubscriptionDiagnostic {
-	diagnostic := diagnoseSubscriptionInbounds(inbounds, subId, format)
-	if clashService == nil || format != subscriptionFormatClash {
-		return diagnostic
-	}
-
-	entries, _ := clashService.buildClashEntries(inbounds, subId, "diagnostic.local")
-	_, policyDiag := clashService.buildClashConfigWithDiagnostics(entries)
+	counts := make(map[*model.Inbound]generatedNodeCount)
+	entries, _ := clashService.buildClashEntries(inbounds, subId, host)
+	_, policyDiag := clashService.buildClashConfigWithDiagnostics(entries, counts)
+	diagnostic := diagnoseSubscriptionInbounds(inbounds, subId, subscriptionFormatClash, counts)
 	policyDiag.XrayTemplatePendingRestart = pendingRestart
 	diagnostic.AIPolicy = &policyDiag
 

@@ -53,24 +53,31 @@ func NewSubService(showInfo bool, remarkModel string) *SubService {
 
 // GetSubs retrieves subscription links for a given subscription ID and host.
 func (s *SubService) GetSubs(subId string, host string) ([]string, int64, xray.ClientTraffic, error) {
-	var result []string
-	var traffic xray.ClientTraffic
-	var lastOnline int64
-	var clientTraffics []xray.ClientTraffic
 	inbounds, err := s.getInboundsBySubId(subId)
 	if err != nil {
-		return nil, 0, traffic, err
+		return nil, 0, xray.ClientTraffic{}, err
 	}
 
 	if len(inbounds) == 0 {
-		return nil, 0, traffic, common.NewError("No inbounds found with ", subId)
+		return nil, 0, xray.ClientTraffic{}, common.NewError("No inbounds found with ", subId)
 	}
+	links, lastOnline, traffic := s.linkRenderer(host).buildLinks(inbounds, subId)
+	return links, lastOnline, traffic, nil
+}
 
+func (s *SubService) linkRenderer(host string) *SubService {
 	datepicker, err := s.settingService.GetDatepicker()
 	if err != nil {
 		datepicker = "gregorian"
 	}
-	requestService := s.withRequestContext(host, datepicker)
+	return s.withRequestContext(host, datepicker)
+}
+
+func (s *SubService) buildLinks(inbounds []*model.Inbound, subId string) ([]string, int64, xray.ClientTraffic) {
+	var result []string
+	var traffic xray.ClientTraffic
+	var lastOnline int64
+	var clientTraffics []xray.ClientTraffic
 	for _, inbound := range inbounds {
 		if inbound.Protocol == model.WireGuard {
 			if len(inbound.Listen) > 0 && inbound.Listen[0] == '@' {
@@ -87,7 +94,7 @@ func (s *SubService) GetSubs(subId string, host string) ([]string, int64, xray.C
 				continue
 			}
 			for _, peer := range peers {
-				if link := requestService.genWireguardConfig(inbound, peer); link != "" {
+				if link := s.genWireguardConfig(inbound, peer); link != "" {
 					result = append(result, link)
 				}
 			}
@@ -103,9 +110,9 @@ func (s *SubService) GetSubs(subId string, host string) ([]string, int64, xray.C
 				var link string
 				switch inbound.Protocol {
 				case model.HTTP:
-					link = requestService.genHTTPProxyLink(inbound, account)
+					link = s.genHTTPProxyLink(inbound, account)
 				case model.Mixed:
-					link = requestService.genSocks5ProxyLink(inbound, account)
+					link = s.genSocks5ProxyLink(inbound, account)
 				}
 				if link != "" {
 					result = append(result, link)
@@ -131,8 +138,9 @@ func (s *SubService) GetSubs(subId string, host string) ([]string, int64, xray.C
 		}
 		for _, client := range clients {
 			if client.Enable && client.SubID == subId {
-				link := requestService.getLink(inbound, client.Email)
-				result = append(result, link)
+				if links := s.getLink(inbound, client.Email); links != "" {
+					result = append(result, links)
+				}
 				ct := s.getClientTraffics(inbound.ClientStats, client.Email)
 				clientTraffics = append(clientTraffics, ct)
 				if ct.LastOnline > lastOnline {
@@ -164,7 +172,7 @@ func (s *SubService) GetSubs(subId string, host string) ([]string, int64, xray.C
 			}
 		}
 	}
-	return result, lastOnline, traffic, nil
+	return result, lastOnline, traffic
 }
 
 func (s *SubService) getInboundsBySubId(subId string) ([]*model.Inbound, error) {

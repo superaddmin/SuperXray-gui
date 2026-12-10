@@ -7,8 +7,11 @@ import (
 	"sync"
 
 	"github.com/gin-gonic/gin"
+	"github.com/superaddmin/SuperXray-gui/v2/database"
+	"github.com/superaddmin/SuperXray-gui/v2/database/model"
 	"github.com/superaddmin/SuperXray-gui/v2/logger"
 	"github.com/superaddmin/SuperXray-gui/v2/web/service"
+	"gorm.io/gorm"
 )
 
 type subRuntimeSnapshot struct {
@@ -46,6 +49,7 @@ type SUBController struct {
 	settingService  *service.SettingService
 
 	cacheMu        sync.RWMutex
+	cachedDB       *gorm.DB
 	cachedRev      uint64
 	cachedSnapshot *subRuntimeSnapshot
 }
@@ -105,30 +109,21 @@ func (a *SUBController) WithSettingService(settingService *service.SettingServic
 	return a
 }
 
-func (a *SUBController) runtimeSnapshot() subRuntimeSnapshot {
-	fallback := subRuntimeSnapshot{
-		subTitle:             a.subTitle,
-		subSupportUrl:        a.subSupportUrl,
-		subProfileUrl:        a.subProfileUrl,
-		subAnnounce:          a.subAnnounce,
-		subEnableRouting:     a.subEnableRouting,
-		subRoutingRules:      a.subRoutingRules,
-		updateInterval:       a.updateInterval,
-		subClashFullTemplate: a.subClashService != nil && a.subClashService.fullTemplate,
-		aiPolicy:             defaultClashAIPolicyOptions(),
-	}
-	if a.subClashService != nil {
-		fallback.aiPolicy = a.subClashService.aiPolicy
-		fallback.xrayTemplateJSON = a.subClashService.xrayTemplateJSON
-	}
+func (a *SUBController) runtimeSnapshot(c *gin.Context) *subRuntimeSnapshot {
 	if a.settingService == nil {
-		return fallback
+		return &subRuntimeSnapshot{
+			subTitle: a.subTitle, subSupportUrl: a.subSupportUrl, subProfileUrl: a.subProfileUrl,
+			subAnnounce: a.subAnnounce, subEnableRouting: a.subEnableRouting,
+			subRoutingRules: a.subRoutingRules, updateInterval: a.updateInterval,
+		}
 	}
 
-	rev := service.SettingsRevision()
+	// A database restore swaps the handle under the request's database lease.
+	// A snapshot from the old database must never be served after that swap.
+	db := database.GetDB()
 	a.cacheMu.RLock()
-	if a.cachedSnapshot != nil && a.cachedRev == rev {
-		snap := *a.cachedSnapshot
+	if a.cachedSnapshot != nil && a.cachedDB == db && a.cachedRev == service.SettingsRevision() {
+		snap := a.cachedSnapshot
 		a.cacheMu.RUnlock()
 		return snap
 	}
@@ -136,74 +131,51 @@ func (a *SUBController) runtimeSnapshot() subRuntimeSnapshot {
 
 	a.cacheMu.Lock()
 	defer a.cacheMu.Unlock()
-	rev = service.SettingsRevision()
+	if a.cachedDB != db {
+		a.cachedDB = db
+		a.cachedSnapshot = nil
+	}
+	rev := service.SettingsRevision()
 	if a.cachedSnapshot != nil && a.cachedRev == rev {
-		return *a.cachedSnapshot
+		return a.cachedSnapshot
 	}
 
-	snap := fallback
-	if v, err := a.settingService.GetSubTitle(); err == nil {
-		snap.subTitle = v
+	var snap subRuntimeSnapshot
+	policy := &snap.aiPolicy
+	err := a.settingService.ReadSettings(map[string]*string{
+		"subTitle":                 &snap.subTitle,
+		"subSupportUrl":            &snap.subSupportUrl,
+		"subProfileUrl":            &snap.subProfileUrl,
+		"subAnnounce":              &snap.subAnnounce,
+		"subRoutingRules":          &snap.subRoutingRules,
+		"subUpdates":               &snap.updateInterval,
+		"subClashAiPolicyMode":     &policy.Mode,
+		"subClashAiGroupType":      &policy.GroupType,
+		"subClashAiExtraRules":     &policy.ExtraRules,
+		"subClashRuleProviderBase": &policy.RuleProviderBase,
+		"xrayOutboundTestUrl":      &policy.FallbackTestURL,
+		"xrayTemplateConfig":       &snap.xrayTemplateJSON,
+	}, map[string]*bool{
+		"subEnableRouting":           &snap.subEnableRouting,
+		"subClashFullTemplateEnable": &snap.subClashFullTemplate,
+		"subClashAiResidentialOnly":  &policy.ResidentialOnly,
+		"subClashAiBlockQuic":        &policy.BlockQuic,
+		"subClashDnsFollowAiGroup":   &policy.DnsFollowAiGroup,
+	})
+	if err != nil {
+		// Keep the old revision so the next request retries a failed refresh.
+		if a.cachedSnapshot == nil {
+			c.Status(503)
+		}
+		return a.cachedSnapshot
 	}
-	if v, err := a.settingService.GetSubSupportUrl(); err == nil {
-		snap.subSupportUrl = v
-	}
-	if v, err := a.settingService.GetSubProfileUrl(); err == nil {
-		snap.subProfileUrl = v
-	}
-	if v, err := a.settingService.GetSubAnnounce(); err == nil {
-		snap.subAnnounce = v
-	}
-	if v, err := a.settingService.GetSubEnableRouting(); err == nil {
-		snap.subEnableRouting = v
-	}
-	if v, err := a.settingService.GetSubRoutingRules(); err == nil {
-		snap.subRoutingRules = v
-	}
-	if v, err := a.settingService.GetSubUpdates(); err == nil {
-		snap.updateInterval = v
-	}
-	if v, err := a.settingService.GetSubClashFullTemplateEnable(); err == nil {
-		snap.subClashFullTemplate = v
-	}
-
-	policy := defaultClashAIPolicyOptions()
-	if v, err := a.settingService.GetSubClashAiPolicyMode(); err == nil {
-		policy.Mode = v
-	}
-	if v, err := a.settingService.GetSubClashAiGroupType(); err == nil {
-		policy.GroupType = v
-	}
-	if v, err := a.settingService.GetSubClashAiResidentialOnly(); err == nil {
-		policy.ResidentialOnly = v
-	}
-	if v, err := a.settingService.GetSubClashAiBlockQuic(); err == nil {
-		policy.BlockQuic = v
-	}
-	if v, err := a.settingService.GetSubClashDnsFollowAiGroup(); err == nil {
-		policy.DnsFollowAiGroup = v
-	}
-	if v, err := a.settingService.GetSubClashAiExtraRules(); err == nil {
-		policy.ExtraRules = v
-	}
-	if v, err := a.settingService.GetSubClashRuleProviderBase(); err == nil && v != "" {
-		policy.RuleProviderBase = v
-	}
-	if v, err := a.settingService.GetXrayOutboundTestUrl(); err == nil && v != "" {
-		policy.FallbackTestURL = v
-	}
-	snap.aiPolicy = normalizeClashAIPolicyOptions(policy)
-
-	if tpl, err := a.settingService.GetXrayConfigTemplate(); err == nil {
-		snap.xrayTemplateJSON = tpl
-	}
-
+	snap.aiPolicy = normalizeClashAIPolicyOptions(snap.aiPolicy)
 	a.cachedRev = rev
 	a.cachedSnapshot = &snap
-	return snap
+	return &snap
 }
 
-func (a *SUBController) clashServiceForSnapshot(snap subRuntimeSnapshot) *SubClashService {
+func (a *SUBController) clashServiceForSnapshot(snap *subRuntimeSnapshot) *SubClashService {
 	if a.settingService == nil {
 		return a.subClashService
 	}
@@ -260,7 +232,10 @@ func (a *SUBController) subs(c *gin.Context) {
 		}
 
 		// Add headers
-		snap := a.runtimeSnapshot()
+		snap := a.runtimeSnapshot(c)
+		if snap == nil {
+			return
+		}
 		header := fmt.Sprintf("upload=%d; download=%d; total=%d; expire=%d", traffic.Up, traffic.Down, traffic.Total, traffic.ExpiryTime/1000)
 		profileUrl := snap.subProfileUrl
 		if profileUrl == "" {
@@ -289,7 +264,10 @@ func (a *SUBController) renderJSONSubscription(c *gin.Context, subId string, sch
 	if err != nil || len(jsonSub) == 0 {
 		c.String(400, "Error!")
 	} else {
-		snap := a.runtimeSnapshot()
+		snap := a.runtimeSnapshot(c)
+		if snap == nil {
+			return
+		}
 		profileUrl := snap.subProfileUrl
 		if profileUrl == "" {
 			profileUrl = fmt.Sprintf("%s://%s%s", scheme, hostWithPort, c.Request.RequestURI)
@@ -309,7 +287,10 @@ func (a *SUBController) subClashs(c *gin.Context) {
 
 // renderClashSubscription 生成 Clash/Mihomo YAML 订阅并写入通用订阅响应头。
 func (a *SUBController) renderClashSubscription(c *gin.Context, subId string, scheme string, host string, hostWithPort string) {
-	snap := a.runtimeSnapshot()
+	snap := a.runtimeSnapshot(c)
+	if snap == nil {
+		return
+	}
 	clashSvc := a.clashServiceForSnapshot(snap)
 	clashSub, header, err := clashSvc.GetClash(subId, host)
 	if err != nil || len(clashSub) == 0 {
@@ -353,13 +334,32 @@ func (a *SUBController) renderSubscriptionDiagnostic(c *gin.Context, subId strin
 		return
 	}
 	var diagnostic SubscriptionDiagnostic
-	if format == subscriptionFormatClash {
-		snap := a.runtimeSnapshot()
+	_, host, _, _ := a.subService.ResolveRequest(c)
+	switch format {
+	case subscriptionFormatClash:
+		snap := a.runtimeSnapshot(c)
+		if snap == nil {
+			return
+		}
 		clashSvc := a.clashServiceForSnapshot(snap)
 		pendingRestart := a.settingService != nil && service.IsXrayTemplateRestartPending()
-		diagnostic = diagnoseClashSubscription(inbounds, subId, format, clashSvc, pendingRestart)
-	} else {
-		diagnostic = diagnoseSubscriptionInbounds(inbounds, subId, format)
+		diagnostic = diagnoseClashSubscription(inbounds, subId, host, clashSvc, pendingRestart)
+	case subscriptionFormatJSON:
+		counts := countProtocolNodes(inbounds, func(inbound *model.Inbound) int {
+			configs, _ := a.subJsonService.buildJSONConfigs([]*model.Inbound{inbound}, subId, host)
+			return len(configs)
+		})
+		diagnostic = diagnoseSubscriptionInbounds(inbounds, subId, format, counts)
+	default:
+		renderer := a.subService.linkRenderer(host)
+		counts := countProtocolNodes(inbounds, func(inbound *model.Inbound) int {
+			return renderer.linkNodeCount(inbound, subId)
+		})
+		diagnostic = diagnoseSubscriptionInbounds(inbounds, subId, format, counts)
+	}
+	// URI and JSON delivery require response-header settings once output exists.
+	if format != subscriptionFormatClash && diagnostic.OutputNodes > 0 && a.runtimeSnapshot(c) == nil {
+		return
 	}
 	diagnostic.Target = target
 	c.JSON(200, diagnostic)

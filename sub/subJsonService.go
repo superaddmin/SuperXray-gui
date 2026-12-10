@@ -102,7 +102,23 @@ func (s *SubJsonService) GetJson(subId string, host string) (string, string, err
 		return "", "", err
 	}
 
-	var header string
+	configArray, traffic := s.buildJSONConfigs(inbounds, subId, host)
+	if len(configArray) == 0 {
+		return "", "", nil
+	}
+	var payload any = configArray
+	if len(configArray) == 1 {
+		payload = configArray[0]
+	}
+	finalJSON, err := json.MarshalIndent(payload, "", "  ")
+	if err != nil {
+		return "", "", err
+	}
+	header := fmt.Sprintf("upload=%d; download=%d; total=%d; expire=%d", traffic.Up, traffic.Down, traffic.Total, traffic.ExpiryTime/1000)
+	return string(finalJSON), header, nil
+}
+
+func (s *SubJsonService) buildJSONConfigs(inbounds []*model.Inbound, subId, host string) ([]json_util.RawMessage, xray.ClientTraffic) {
 	var traffic xray.ClientTraffic
 	var clientTraffics []xray.ClientTraffic
 	var configArray []json_util.RawMessage
@@ -173,10 +189,6 @@ func (s *SubJsonService) GetJson(subId string, host string) (string, string, err
 		}
 	}
 
-	if len(configArray) == 0 {
-		return "", "", nil
-	}
-
 	// Prepare statistics
 	for index, clientTraffic := range clientTraffics {
 		if index == 0 {
@@ -200,16 +212,7 @@ func (s *SubJsonService) GetJson(subId string, host string) (string, string, err
 		}
 	}
 
-	// Combile outbounds
-	var finalJson []byte
-	if len(configArray) == 1 {
-		finalJson, _ = json.MarshalIndent(configArray[0], "", "  ")
-	} else {
-		finalJson, _ = json.MarshalIndent(configArray, "", "  ")
-	}
-
-	header = fmt.Sprintf("upload=%d; download=%d; total=%d; expire=%d", traffic.Up, traffic.Down, traffic.Total, traffic.ExpiryTime/1000)
-	return string(finalJson), header, nil
+	return configArray, traffic
 }
 
 func (s *SubJsonService) getConfig(inbound *model.Inbound, client model.Client, host string) []json_util.RawMessage {
