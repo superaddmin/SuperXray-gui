@@ -14,9 +14,15 @@ import (
 )
 
 type cappedBuffer struct {
-	bytes.Buffer
-	limit int
+	// Do not promote bytes.Buffer.ReadFrom or WriteString: io.Copy may
+	// otherwise bypass Write and retain unbounded child process output.
+	buffer bytes.Buffer
+	limit  int
 }
+
+func (b *cappedBuffer) Bytes() []byte  { return b.buffer.Bytes() }
+func (b *cappedBuffer) String() string { return b.buffer.String() }
+func (b *cappedBuffer) Len() int       { return b.buffer.Len() }
 
 func (b *cappedBuffer) Write(p []byte) (int, error) {
 	written := len(p)
@@ -25,7 +31,7 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 		if len(p) > n {
 			p = p[:n]
 		}
-		_, _ = b.Buffer.Write(p)
+		_, _ = b.buffer.Write(p)
 	}
 	return written, nil
 }

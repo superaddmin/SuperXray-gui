@@ -2,7 +2,9 @@ package controller
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"time"
 
@@ -174,6 +176,26 @@ func (a *InboundController) delInbound(c *gin.Context) {
 	websocket.BroadcastInbounds(inbounds)
 }
 
+type inboundUpdateForm struct {
+	model.Inbound
+	EnableOnly bool  `json:"enableOnly" form:"enableOnly"`
+	Enable     *bool `json:"enable" form:"enable"`
+}
+
+func bindInboundUpdate(c *gin.Context) (inboundUpdateForm, error) {
+	var form inboundUpdateForm
+	if err := c.ShouldBind(&form); err != nil {
+		return form, err
+	}
+	if form.EnableOnly && form.Enable == nil {
+		return form, errors.New("enable is required when enableOnly is true")
+	}
+	if form.Enable != nil {
+		form.Inbound.Enable = *form.Enable
+	}
+	return form, nil
+}
+
 // updateInbound updates an existing inbound configuration.
 func (a *InboundController) updateInbound(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
@@ -181,15 +203,23 @@ func (a *InboundController) updateInbound(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.inboundUpdateSuccess"), err)
 		return
 	}
-	inbound := &model.Inbound{
-		Id: id,
-	}
-	err = c.ShouldBind(inbound)
+	form, err := bindInboundUpdate(c)
 	if err != nil {
-		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.inboundUpdateSuccess"), err)
+		pureJsonMsg(c, http.StatusBadRequest, false, "invalid inbound update or missing enable")
 		return
 	}
-	inbound, needRestart, err := a.inboundService.UpdateInbound(inbound)
+	form.Id = id
+	var inbound *model.Inbound
+	var needRestart bool
+	if form.EnableOnly {
+		inbound, needRestart, err = a.inboundService.SetInboundEnabled(id, form.Inbound.Enable, form.Revision)
+	} else {
+		inbound, needRestart, err = a.inboundService.UpdateInbound(&form.Inbound)
+	}
+	if errors.Is(err, service.ErrInboundConflict) {
+		pureJsonMsg(c, http.StatusConflict, false, err.Error())
+		return
+	}
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
@@ -342,6 +372,10 @@ func (a *InboundController) updateInboundClient(c *gin.Context) {
 	}
 
 	needRestart, err := a.inboundService.UpdateInboundClient(inbound, clientId)
+	if errors.Is(err, service.ErrInboundConflict) {
+		pureJsonMsg(c, http.StatusConflict, false, err.Error())
+		return
+	}
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
@@ -431,11 +465,6 @@ func (a *InboundController) importInbound(c *gin.Context) {
 		inbound.Tag = fmt.Sprintf("inbound-%v", inbound.Port)
 	} else {
 		inbound.Tag = fmt.Sprintf("inbound-%v:%v", inbound.Listen, inbound.Port)
-	}
-
-	for index := range inbound.ClientStats {
-		inbound.ClientStats[index].Id = 0
-		inbound.ClientStats[index].Enable = true
 	}
 
 	needRestart := false

@@ -39,6 +39,17 @@ func TestFailedRestartRetainsPendingRequest(t *testing.T) {
 	}
 }
 
+func TestConfigPreviewPreservesOnlineClients(t *testing.T) {
+	setupInboundServiceTestDB(t)
+	p.SetOnlineClients([]string{"local"})
+	if _, err := (&ServerService{}).GetConfigJson(); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.GetOnlineClients()) != 1 {
+		t.Fatal("config preview cleared online clients")
+	}
+}
+
 func TestXrayConfigPreservesCoreClientExtensionsAndExactNumbers(t *testing.T) {
 	settings := `{"decryption":"none","futureSettings":9007199254740993,"clients":[{"id":"fixture-id","email":"fixture@example.test","enable":true,"totalGB":42,"created_at":12,"testseed":[1,2],"testpre":3,"security":"auto","futureCore":{"value":9007199254740993}}]}`
 	stream := `{"network":"tcp","security":"none","futureStream":{"value":9007199254740993}}`

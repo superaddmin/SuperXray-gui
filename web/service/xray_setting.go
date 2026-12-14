@@ -68,35 +68,53 @@ func (s *XraySettingService) RepairWrappedTemplate(stored string) string {
 
 // UpdateXraySetting saves the validated template and outbound test URL together.
 func (s *XraySettingService) UpdateXraySetting(template, testURL string) error {
-	if testURL == "" {
+	_, err := s.UpdateEditorSettings(template, testURL, "")
+	return err
+}
+
+// UpdateEditorSettings checks the editor snapshot in the same transaction
+// as the write. Legacy clients may omit expectedRevision.
+func (s *XraySettingService) UpdateEditorSettings(template, testURL, expectedRevision string) (XrayTemplateStatus, error) {
+	if testURL == "" || testURL == defaultValueMap["xrayOutboundTestUrl"] {
 		testURL = defaultValueMap["xrayOutboundTestUrl"]
 	} else {
 		validated, err := ValidatePublicHTTPURL(testURL)
 		if err != nil {
-			return err
+			return XrayTemplateStatus{}, err
 		}
 		testURL = validated
 	}
 	normalized, err := s.validatedTemplate(template)
 	if err != nil {
-		return err
+		return XrayTemplateStatus{}, err
 	}
 	// Serialize the committed template and dirty flag with successful starts.
 	lock.Lock()
 	defer lock.Unlock()
 	err = database.GetDB().Transaction(func(tx *gorm.DB) error {
 		settings := database.NewRepositories(tx).Settings
+		if expectedRevision != "" {
+			reader := XraySettingService{SettingService: *NewSettingService(settings)}
+			current, url, err := reader.EditorSettings()
+			if err != nil {
+				return err
+			}
+			if (&XrayService{}).TemplateStatus(UnwrapXrayTemplateConfig(current), url).Revision != expectedRevision {
+				return common.NewError("Xray settings changed, reload before saving")
+			}
+		}
 		if err := settings.Save("xrayTemplateConfig", normalized); err != nil {
 			return err
 		}
 		return settings.Save("xrayOutboundTestUrl", testURL)
 	})
 	if err != nil {
-		return err
+		return XrayTemplateStatus{}, err
 	}
 	BumpSettingsRevision()
-	xrayTemplateDirty.Store(templateApplicationState(normalized) != "applied")
-	return nil
+	status := (&XrayService{}).TemplateStatus(normalized, testURL)
+	xrayTemplateDirty.Store(status.State != "applied")
+	return status, nil
 }
 
 func (s *XraySettingService) validatedTemplate(raw string) (string, error) {

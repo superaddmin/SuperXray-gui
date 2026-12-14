@@ -1,11 +1,39 @@
 package service
 
 import (
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+func TestImportChecksPanelSchemaBeforeMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "candidate.db")
+	db, err := sql.Open("sqlite3", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, schema := range []string{
+		"CREATE TABLE sample(n INTEGER)",
+		"CREATE TABLE users(id, username, password); CREATE TABLE settings(key, value); CREATE TABLE inbounds(id, port, protocol)",
+	} {
+		if _, err := db.Exec(schema); err != nil {
+			t.Fatal(err)
+		}
+		if err := validateImportCandidate(path); err == nil || !strings.Contains(err.Error(), "expected a panel backup") {
+			t.Fatalf("candidate reached migration: %v", err)
+		}
+	}
+	if _, err := db.Exec("ALTER TABLE inbounds ADD COLUMN settings"); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkPanelSchema(path); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestReplacePreparedDatabaseSuccessRemovesRollback(t *testing.T) {
 	dir := t.TempDir()

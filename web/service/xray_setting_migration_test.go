@@ -11,6 +11,30 @@ import (
 	"github.com/xtls/xray-core/infra/conf"
 )
 
+func TestEditorRejectsStaleRevisionIncludingURLOnlyChanges(t *testing.T) {
+	setupSettingServiceTestDB(t)
+	s := &XraySettingService{validateConfig: func(*xray.Config) error { return nil }}
+	wasDirty := xrayTemplateDirty.Load()
+	t.Cleanup(func() { xrayTemplateDirty.Store(wasDirty) })
+	const template = `{"outbounds":[{"protocol":"freedom"}]}`
+	first, err := s.UpdateEditorSettings(template, defaultValueMap["xrayOutboundTestUrl"], "")
+	if err != nil || first.Revision == "" {
+		t.Fatalf("first save: %+v, %v", first, err)
+	}
+	next, err := s.UpdateEditorSettings(template, "https://1.1.1.1/test", first.Revision)
+	if err != nil || next.Revision == first.Revision {
+		t.Fatalf("URL update: %+v, %v", next, err)
+	}
+	before := SettingsRevision()
+	if _, err := s.UpdateEditorSettings(template, "", first.Revision); err == nil || SettingsRevision() != before {
+		t.Fatal("stale save was not rejected atomically")
+	}
+	stored, url, err := s.EditorSettings()
+	if err != nil || (&XrayService{}).TemplateStatus(stored, url) != next {
+		t.Fatalf("stored revision changed: %v", err)
+	}
+}
+
 func TestUpdateXraySettingCommitsTemplateAndURLTogether(t *testing.T) {
 	setupSettingServiceTestDB(t)
 	s := &XraySettingService{validateConfig: func(*xray.Config) error { return nil }}

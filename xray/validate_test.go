@@ -3,6 +3,7 @@ package xray
 import (
 	"context"
 	"errors"
+	"io"
 	"os/exec"
 	"strings"
 	"testing"
@@ -11,6 +12,10 @@ import (
 
 func TestCappedBufferReportsConsumedBytes(t *testing.T) {
 	output := &cappedBuffer{limit: 4}
+	src := struct{ io.Reader }{strings.NewReader(strings.Repeat("1234", 10000))}
+	if n, err := io.Copy(output, src); n != 40000 || err != nil || output.Len() != 4 {
+		t.Fatalf("io.Copy drained %d bytes, retained %d, err = %v", n, output.Len(), err)
+	}
 	for _, input := range []string{"123456789", "another chunk"} {
 		n, err := output.Write([]byte(input))
 		if err != nil || n != len(input) {

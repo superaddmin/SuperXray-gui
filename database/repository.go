@@ -2,12 +2,12 @@ package database
 
 import (
 	"encoding/json"
-	"strings"
 	"time"
 
 	"github.com/superaddmin/SuperXray-gui/v2/database/model"
 	"github.com/superaddmin/SuperXray-gui/v2/xray"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // Repositories groups typed data access boundaries for service-layer migration.
@@ -208,6 +208,17 @@ type GormInboundRepository struct {
 	db *gorm.DB
 }
 
+// Keep each multi-row statement below SQLite's legacy 999-parameter limit.
+// CreateInBatches runs under the caller's transaction (or opens its own).
+const inboundWriteBatchSize = 32
+
+// SQL IN semantics (including duplicate inputs) without an unbounded number
+// of parameters. The repository already requires SQLite JSON functions.
+func inboundLookupKeys[T string | int](keys []T) string {
+	raw, _ := json.Marshal(keys)
+	return string(raw)
+}
+
 func (r *GormInboundRepository) Get(id int) (*model.Inbound, error) {
 	inbound := new(model.Inbound)
 	if err := r.db.First(inbound, id).Error; err != nil {
@@ -348,7 +359,7 @@ func (r *GormInboundRepository) ListClientTrafficsLastOnline() ([]xray.ClientTra
 
 func (r *GormInboundRepository) ListClientTrafficsByEmails(emails []string) ([]xray.ClientTraffic, error) {
 	rows := make([]xray.ClientTraffic, 0)
-	if err := r.db.Model(xray.ClientTraffic{}).Where("email IN ?", emails).Find(&rows).Error; err != nil {
+	if err := r.db.Model(xray.ClientTraffic{}).Where("email IN (SELECT value FROM json_each(?))", inboundLookupKeys(emails)).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	return rows, nil
@@ -362,7 +373,7 @@ func (r *GormInboundRepository) ListClientTrafficsByEmailsTx(tx *gorm.DB, emails
 	if tx == nil {
 		tx = r.db
 	}
-	if err := tx.Model(xray.ClientTraffic{}).Where("email IN (?)", emails).Find(&rows).Error; err != nil {
+	if err := tx.Model(xray.ClientTraffic{}).Where("email IN (SELECT value FROM json_each(?))", inboundLookupKeys(emails)).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	return rows, nil
@@ -390,7 +401,7 @@ func (r *GormInboundRepository) ListInboundsByIDs(tx *gorm.DB, ids []int) ([]*mo
 	if tx == nil {
 		tx = r.db
 	}
-	if err := tx.Model(model.Inbound{}).Where("id IN (?)", ids).Find(&inbounds).Error; err != nil {
+	if err := tx.Model(model.Inbound{}).Where("id IN (SELECT value FROM json_each(?))", inboundLookupKeys(ids)).Find(&inbounds).Error; err != nil {
 		return nil, err
 	}
 	return inbounds, nil
@@ -403,7 +414,7 @@ func (r *GormInboundRepository) ListClientTrafficEnableByInboundID(tx *gorm.DB, 
 	}
 	if err := tx.Model(xray.ClientTraffic{}).
 		Where("inbound_id = ?", inboundID).
-		Select("email", "enable").
+		Select("email", "enable", "up", "down", "total", "expiry_time").
 		Find(&rows).Error; err != nil {
 		return nil, err
 	}
@@ -437,28 +448,26 @@ func (r *GormInboundRepository) ListDepletedClientGroups(tx *gorm.DB, inboundID 
 
 	rows := make([]struct {
 		InboundID int    `gorm:"column:inbound_id"`
-		Emails    string `gorm:"column:email"`
+		Email     string `gorm:"column:email"`
 	}, 0)
 	if err := tx.Model(xray.ClientTraffic{}).
 		Where(whereText+" and ((total > 0 and up + down >= total) or (expiry_time > 0 and expiry_time <= ?))", inboundID, now).
-		Select("inbound_id, GROUP_CONCAT(email) as email").
-		Group("inbound_id").
+		Select("inbound_id", "email").
+		Order("inbound_id, id").
 		Find(&rows).Error; err != nil {
 		return nil, err
 	}
 
-	groups := make([]DepletedClientGroup, 0, len(rows))
+	var groups []DepletedClientGroup
 	for _, row := range rows {
-		emails := make([]string, 0)
-		for _, email := range strings.Split(row.Emails, ",") {
-			if email != "" {
-				emails = append(emails, email)
-			}
+		if row.Email == "" {
+			continue
 		}
-		groups = append(groups, DepletedClientGroup{
-			InboundID: row.InboundID,
-			Emails:    emails,
-		})
+		if len(groups) == 0 || groups[len(groups)-1].InboundID != row.InboundID {
+			groups = append(groups, DepletedClientGroup{InboundID: row.InboundID})
+		}
+		group := &groups[len(groups)-1]
+		group.Emails = append(group.Emails, row.Email)
 	}
 	return groups, nil
 }
@@ -611,7 +620,7 @@ func (r *GormInboundRepository) SaveClientTraffics(tx *gorm.DB, traffics []*xray
 	if tx == nil {
 		tx = r.db
 	}
-	return tx.Save(traffics).Error
+	return tx.Clauses(clause.OnConflict{UpdateAll: true}).CreateInBatches(traffics, inboundWriteBatchSize).Error
 }
 
 func (r *GormInboundRepository) ResetAllClientTraffics(id int) error {
@@ -734,7 +743,7 @@ func (r *GormInboundRepository) SaveInbound(tx *gorm.DB, inbound *model.Inbound)
 	if tx == nil {
 		tx = r.db
 	}
-	return tx.Save(inbound).Error
+	return tx.Omit("ClientStats").Save(inbound).Error
 }
 
 func (r *GormInboundRepository) SaveInbounds(tx *gorm.DB, inbounds []*model.Inbound) error {
@@ -744,7 +753,7 @@ func (r *GormInboundRepository) SaveInbounds(tx *gorm.DB, inbounds []*model.Inbo
 	if tx == nil {
 		tx = r.db
 	}
-	return tx.Save(inbounds).Error
+	return tx.Omit("ClientStats").Clauses(clause.OnConflict{UpdateAll: true}).CreateInBatches(inbounds, inboundWriteBatchSize).Error
 }
 
 func (r *GormInboundRepository) Save(inbound *model.Inbound) error {

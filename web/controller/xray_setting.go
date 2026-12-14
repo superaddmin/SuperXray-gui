@@ -85,8 +85,12 @@ func (a *XraySettingController) getTemplateStatus(c *gin.Context) {
 
 // updateSetting updates the Xray configuration settings.
 func (a *XraySettingController) updateSetting(c *gin.Context) {
-	err := a.XraySettingService.UpdateXraySetting(c.PostForm("xraySetting"), c.PostForm("outboundTestUrl"))
-	jsonMsg(c, I18nWeb(c, "pages.settings.toasts.modifySettings"), err)
+	status, err := a.XraySettingService.UpdateEditorSettings(c.PostForm("xraySetting"), c.PostForm("outboundTestUrl"), c.PostForm("revision"))
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.settings.toasts.modifySettings"), err)
+		return
+	}
+	jsonObj(c, status, nil)
 }
 
 // getDefaultXrayConfig retrieves the default Xray configuration.

@@ -13,7 +13,6 @@ import (
 	"sync"
 
 	"github.com/superaddmin/SuperXray-gui/v2/config"
-	"github.com/superaddmin/SuperXray-gui/v2/database/model"
 	"github.com/superaddmin/SuperXray-gui/v2/logger"
 	"github.com/superaddmin/SuperXray-gui/v2/util/json_util"
 	"github.com/superaddmin/SuperXray-gui/v2/util/xraycompat"
@@ -24,6 +23,7 @@ import (
 
 var (
 	p                 *xray.Process
+	appliedSource     string
 	appliedTemplate   [sha256.Size]byte // Published together with the process that loaded the template.
 	xrayProcessMu     sync.RWMutex
 	lock              sync.Mutex
@@ -43,6 +43,7 @@ func setXrayProcess(process *xray.Process, template string) {
 	xrayProcessMu.Lock()
 	p = process
 	appliedTemplate = digest
+	appliedSource = template
 	xrayProcessMu.Unlock()
 }
 
@@ -169,12 +170,10 @@ func RemoveIndex(s []any, index int) []any {
 
 // GetXrayConfig retrieves and builds the Xray configuration from settings and inbounds.
 func (s *XrayService) GetXrayConfig() (*xray.Config, error) {
-	return s.getXrayConfig(true)
+	return s.getXrayConfig(false)
 }
 
-// getXrayConfig builds the effective configuration. updateTraffic is disabled
-// while validating an imported candidate database so previewing a migration
-// cannot mutate the currently active database or traffic counters.
+// Only a restart may perform quota maintenance while holding inboundMutationMu.
 func (s *XrayService) getXrayConfig(updateTraffic bool) (*xray.Config, error) {
 	templateConfig, err := s.settingService.GetXrayConfigTemplate()
 	if err != nil {
@@ -204,7 +203,7 @@ func (s *XrayService) buildXrayConfig(templateConfig string, updateTraffic bool)
 	}
 
 	if updateTraffic {
-		if err, _ := s.inboundService.AddTraffic(nil, nil); err != nil {
+		if err, _ := s.inboundService.addTrafficLocked(nil, nil); err != nil {
 			return nil, err
 		}
 	}
@@ -224,64 +223,14 @@ func (s *XrayService) buildXrayConfig(templateConfig string, updateTraffic bool)
 		}
 		inbound.Settings = normalizedSettings
 		inbound.StreamSettings = normalizedStream
-		settings := map[string]any{}
-		decoder := json.NewDecoder(strings.NewReader(inbound.Settings))
-		decoder.UseNumber()
-		if err := decoder.Decode(&settings); err != nil {
+		projected, err := projectRuntimeInbound(&inbound, inbound.ClientStats)
+		if err != nil {
 			return nil, err
 		}
-		if inbound.Protocol == model.Shadowsocks {
-			normalizeShadowsocksSettingsMap(settings)
+		if projected == nil {
+			continue
 		}
-		clients, ok := settings["clients"].([]any)
-		if ok {
-			// Fast O(N) lookup map for client traffic enablement
-			clientStats := inbound.ClientStats
-			enableMap := make(map[string]bool, len(clientStats))
-			for _, clientTraffic := range clientStats {
-				enableMap[clientTraffic.Email] = clientTraffic.Enable
-			}
-
-			// filter and clean clients
-			var final_clients []any
-			for _, client := range clients {
-				c, ok := client.(map[string]any)
-				if !ok {
-					continue
-				}
-
-				email, _ := c["email"].(string)
-
-				// check users active or not via stats
-				if enable, exists := enableMap[email]; exists && !enable {
-					logger.Infof("Remove Inbound User %s due to expiration or traffic limit", email)
-					continue
-				}
-
-				// check manual disabled flag
-				if manualEnable, ok := c["enable"].(bool); ok && !manualEnable {
-					continue
-				}
-
-				// Only remove panel bookkeeping. Core extensions and future
-				// client fields must survive runtime regeneration unchanged.
-				for _, key := range []string{"enable", "limitIp", "totalGB", "expiryTime", "tgId", "subId", "comment", "reset", "created_at", "updated_at"} {
-					delete(c, key)
-				}
-				if flow, ok := c["flow"].(string); ok && flow == "xtls-rprx-vision-udp443" {
-					c["flow"] = "xtls-rprx-vision"
-				}
-				final_clients = append(final_clients, any(c))
-			}
-
-			settings["clients"] = final_clients
-			modifiedSettings, err := json.MarshalIndent(settings, "", "  ")
-			if err != nil {
-				return nil, err
-			}
-
-			inbound.Settings = string(modifiedSettings)
-		}
+		inbound = *projected
 
 		if len(inbound.StreamSettings) > 0 {
 			// Unmarshal stream JSON
@@ -393,7 +342,30 @@ func (s *XrayService) GetXrayTraffic() ([]*xray.Traffic, []*xray.ClientTraffic, 
 	return traffic, clientTraffic, nil
 }
 
-// RestartXray restarts the Xray process, optionally forcing a restart even if config unchanged.
+// Only keep listeners from the last successful start. The current projection
+// supplies credentials so recovery cannot re-enable a deleted client.
+func retainStartedListeners(recovery, started *xray.Config) {
+	type listener struct {
+		tag, protocol, listen string
+		port                  int
+	}
+	key := func(c xray.InboundConfig) listener {
+		return listener{c.Tag, c.Protocol, string(c.Listen), c.Port}
+	}
+	known := make(map[listener]bool, len(started.InboundConfigs))
+	for _, c := range started.InboundConfigs {
+		known[key(c)] = true
+	}
+	kept := recovery.InboundConfigs[:0]
+	for _, c := range recovery.InboundConfigs {
+		if known[key(c)] {
+			kept = append(kept, c)
+		}
+	}
+	recovery.InboundConfigs = kept
+}
+
+// RestartXray reconciles runtime state. Only an explicit start overrides a manual stop.
 func (s *XrayService) RestartXray(isForce bool) error {
 	runtimeMaintenanceMu.Lock()
 	defer runtimeMaintenanceMu.Unlock()
@@ -421,6 +393,9 @@ func (s *XrayService) restartXray(isForce bool) (err error) {
 	if err != nil {
 		return err
 	}
+	// Serialize DB snapshots and process publication with hot updates.
+	inboundMutationMu.Lock()
+	defer inboundMutationMu.Unlock()
 	xrayConfig, err := s.buildXrayConfig(template, true)
 	if err != nil {
 		return err
@@ -428,20 +403,33 @@ func (s *XrayService) restartXray(isForce bool) (err error) {
 
 	previous := currentXrayProcess()
 	wasRunning := previous != nil && previous.IsRunning()
-	if wasRunning {
-		if !isForce && previous.GetConfig().Equals(xrayConfig) && !isNeedXrayRestart.Load() {
-			logger.Debug("It does not need to restart Xray")
-			setXrayProcess(previous, template)
-			xrayTemplateDirty.Store(false)
-			return nil
-		}
-	}
+	// A successful hot edit does not change the launch snapshot. Never
+	// skip a requested repair solely because that snapshot equals the DB.
 	// Parsing/building with the installed core must succeed before stopping a
 	// healthy instance; syntactically valid JSON alone does not validate Xray.
 	if err := xray.ValidateConfig(xrayConfig); err != nil {
 		return fmt.Errorf("preflight Xray restart: %w", err)
 	}
+	var restore *xray.Process
+	var previousTemplate string
 	if wasRunning {
+		xrayProcessMu.RLock()
+		previousTemplate = appliedSource
+		xrayProcessMu.RUnlock()
+		// Keep the last applied template, but re-project the latest committed
+		// clients. Rolling back a template must never undo a revocation.
+		recoveryConfig, buildErr := s.buildXrayConfig(previousTemplate, false)
+		if buildErr != nil {
+			return fmt.Errorf("build recovery configuration: %w", buildErr)
+		}
+		retainStartedListeners(recoveryConfig, previous.GetConfig())
+		restore = previous
+		if !previous.GetConfig().Equals(recoveryConfig) {
+			if err := xray.ValidateConfig(recoveryConfig); err != nil {
+				return fmt.Errorf("preflight Xray recovery: %w", err)
+			}
+			restore = xray.NewProcess(recoveryConfig)
+		}
 		if err := previous.Stop(); err != nil {
 			return err
 		}
@@ -454,9 +442,10 @@ func (s *XrayService) restartXray(isForce bool) (err error) {
 		// listener/resource error. Restore the previous process before returning
 		// the failure so a restart never leaves the panel without its old core.
 		if wasRunning {
-			if restoreErr := previous.Start(); restoreErr != nil {
+			if restoreErr := restore.Start(); restoreErr != nil {
 				return errors.Join(err, fmt.Errorf("restore previous Xray process: %w", restoreErr))
 			}
+			setXrayProcess(restore, previousTemplate)
 		} else {
 			setXrayProcess(next, "")
 		}

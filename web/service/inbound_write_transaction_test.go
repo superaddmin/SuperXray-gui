@@ -160,7 +160,9 @@ func TestInboundWritesPreserveUnknownFieldsAndLargeIntegers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertExtensions("runtime API", runtimeInbound.Settings)
+	if strings.Count(runtimeInbound.Settings, "9007199254740993") != 2 || strings.Contains(runtimeInbound.Settings, "created_at") {
+		t.Fatalf("runtime API should preserve extensions and remove panel metadata: %s", runtimeInbound.Settings)
+	}
 	for _, operation := range []string{"append", "replace"} {
 		payload := &model.Inbound{Id: inbound.Id, Settings: `{"clients":[{"id":"00000000-0000-4000-8000-000000000002","email":"second@example.test","enable":false,"vendor":9007199254740995}]}`}
 		var err error

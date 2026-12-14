@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/superaddmin/SuperXray-gui/v2/database"
 	"github.com/superaddmin/SuperXray-gui/v2/database/model"
 	"github.com/superaddmin/SuperXray-gui/v2/util/json_util"
 	"github.com/superaddmin/SuperXray-gui/v2/xray"
@@ -154,6 +155,21 @@ func TestRealXrayRestartPreservesWorkingRuntime(t *testing.T) {
 	})
 	setTemplate(t, template(port, "freedom"))
 	assertState(t, "applied")
+	t.Run("new_panel_listener_conflict_preserves_healthy_listeners", func(t *testing.T) {
+		busy, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer busy.Close()
+		in := &model.Inbound{Enable: true, Tag: "conflicting", Listen: "127.0.0.1", Port: busy.Addr().(*net.TCPAddr).Port, Protocol: model.VLESS, Settings: `{"clients":[],"decryption":"none"}`, StreamSettings: `{"network":"tcp"}`, Sniffing: "{}"}
+		if err := database.GetDB().Create(in).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := service.RestartXray(true); err == nil || strings.Contains(err.Error(), "restore previous") || strings.Contains(err.Error(), "preflight") {
+			t.Fatalf("expected a bind failure with successful recovery, got %v", err)
+		}
+		assertBaseline(t)
+	})
 	if err := service.StopXray(); err != nil {
 		t.Fatal(err)
 	}

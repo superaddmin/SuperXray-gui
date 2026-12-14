@@ -1,6 +1,7 @@
 package service
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -33,6 +34,9 @@ func migratePanelDatabase(tx *gorm.DB) error {
 }
 
 func validateImportCandidate(candidate string) error {
+	if err := checkPanelSchema(candidate); err != nil {
+		return fmt.Errorf("expected a panel backup: %w", err)
+	}
 	gdb, err := database.PrepareDBWithMigration(candidate, migratePanelDatabase)
 	if err != nil {
 		return err
@@ -53,6 +57,36 @@ func validateImportCandidate(candidate string) error {
 		return err
 	}
 	return xray.ValidateConfig(configuration)
+}
+
+// Check the legacy minimum before AutoMigrate can create missing tables.
+func checkPanelSchema(path string) error {
+	db, err := sql.Open("sqlite3", path)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	var tables int
+	if err := db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('users','settings','inbounds')").Scan(&tables); err != nil {
+		return err
+	}
+	if tables != 3 {
+		return errors.New("missing panel tables")
+	}
+	for _, query := range []string{
+		"SELECT id, username, password FROM users LIMIT 0",
+		"SELECT key, value FROM settings LIMIT 0",
+		"SELECT id, port, protocol, settings FROM inbounds LIMIT 0",
+	} {
+		rows, err := db.Query(query)
+		if err != nil {
+			return err
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type databaseImportLifecycle struct {
