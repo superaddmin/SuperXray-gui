@@ -160,9 +160,14 @@ func TestCustomGeoValidateURL(t *testing.T) {
 	if _, err := s.sanitizeURL("ftp://x"); !errors.Is(err, ErrCustomGeoURLScheme) {
 		t.Fatal("ftp")
 	}
-	if sanitized, err := s.sanitizeURL("https://example.com/a.dat"); err != nil {
+	// Literal addresses exercise the real guard without depending on the
+	// host resolver, which may return a local or benchmarking address.
+	if _, err := s.sanitizeURL("https://198.18.0.79/a.dat"); !errors.Is(err, ErrCustomGeoSSRFBlocked) {
+		t.Fatalf("reserved address accepted: %v", err)
+	}
+	if sanitized, err := s.sanitizeURL("https://1.1.1.1/a.dat"); err != nil {
 		t.Fatal(err)
-	} else if sanitized != "https://example.com/a.dat" {
+	} else if sanitized != "https://1.1.1.1/a.dat" {
 		t.Fatalf("unexpected sanitized URL: %s", sanitized)
 	}
 }
