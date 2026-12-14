@@ -24,6 +24,7 @@ import (
 var (
 	p                 *xray.Process
 	appliedSource     string
+	hotListeners      = make(map[string]runtimeListener)
 	appliedTemplate   [sha256.Size]byte // Published together with the process that loaded the template.
 	xrayProcessMu     sync.RWMutex
 	lock              sync.Mutex
@@ -44,6 +45,7 @@ func setXrayProcess(process *xray.Process, template string) {
 	p = process
 	appliedTemplate = digest
 	appliedSource = template
+	clear(hotListeners)
 	xrayProcessMu.Unlock()
 }
 
@@ -342,23 +344,41 @@ func (s *XrayService) GetXrayTraffic() ([]*xray.Traffic, []*xray.ClientTraffic, 
 	return traffic, clientTraffic, nil
 }
 
-// Only keep listeners from the last successful start. The current projection
+type runtimeListener struct {
+	tag, protocol, listen string
+	port                  int
+}
+
+func listenerKey(c xray.InboundConfig) runtimeListener {
+	return runtimeListener{c.Tag, c.Protocol, string(c.Listen), c.Port}
+}
+
+// Remember only successful RPCs. Keep no credentials from historical calls.
+func recordHotListener(tag string, added *xray.InboundConfig) {
+	xrayProcessMu.Lock()
+	defer xrayProcessMu.Unlock()
+	if added == nil {
+		delete(hotListeners, tag)
+	} else {
+		hotListeners[tag] = listenerKey(*added)
+	}
+}
+
+// Only keep listeners from the last successful start or hot update. The current projection
 // supplies credentials so recovery cannot re-enable a deleted client.
 func retainStartedListeners(recovery, started *xray.Config) {
-	type listener struct {
-		tag, protocol, listen string
-		port                  int
-	}
-	key := func(c xray.InboundConfig) listener {
-		return listener{c.Tag, c.Protocol, string(c.Listen), c.Port}
-	}
-	known := make(map[listener]bool, len(started.InboundConfigs))
+	known := make(map[runtimeListener]bool, len(started.InboundConfigs))
 	for _, c := range started.InboundConfigs {
-		known[key(c)] = true
+		known[listenerKey(c)] = true
 	}
+	xrayProcessMu.RLock()
+	for _, k := range hotListeners {
+		known[k] = true
+	}
+	xrayProcessMu.RUnlock()
 	kept := recovery.InboundConfigs[:0]
 	for _, c := range recovery.InboundConfigs {
-		if known[key(c)] {
+		if known[listenerKey(c)] {
 			kept = append(kept, c)
 		}
 	}

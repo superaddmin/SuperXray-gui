@@ -613,6 +613,7 @@ func (s *InboundService) SetInboundEnabled(id int, enabled bool, revision string
 func (s *InboundService) syncRuntimeInbound(previous, current *model.Inbound) bool {
 	remove := previous != nil && previous.Enable
 	var payload []byte
+	var added *xray.InboundConfig
 	if current != nil && current.Enable {
 		runtimeInbound, err := s.buildRuntimeInboundForAPI(nil, current)
 		if err != nil {
@@ -625,6 +626,7 @@ func (s *InboundService) syncRuntimeInbound(previous, current *model.Inbound) bo
 				logger.Warning("Unable to build runtime inbound:", err)
 				return true
 			}
+			added = cfg
 			payload, err = json.Marshal(cfg)
 			if err != nil {
 				logger.Warning("Unable to marshal runtime inbound:", err)
@@ -646,12 +648,16 @@ func (s *InboundService) syncRuntimeInbound(previous, current *model.Inbound) bo
 			if err := s.xrayApi.DelInbound(previous.Tag); err != nil {
 				logger.Debug("Unable to remove old inbound:", err)
 				needRestart = true
+			} else {
+				recordHotListener(previous.Tag, nil)
 			}
 		}
 		if payload != nil {
 			if err := s.xrayApi.AddInbound(payload); err != nil {
 				logger.Debug("Unable to add runtime inbound:", err)
 				needRestart = true
+			} else {
+				recordHotListener(added.Tag, added)
 			}
 		}
 	})

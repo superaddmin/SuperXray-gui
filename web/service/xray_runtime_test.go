@@ -39,6 +39,26 @@ func TestFailedRestartRetainsPendingRequest(t *testing.T) {
 	}
 }
 
+func TestRecoveryKeepsOnlySuccessfulHotListenersWithCurrentCredentials(t *testing.T) {
+	hot := xray.InboundConfig{Tag: "hot", Port: 43210, Protocol: "vless"}
+	recordHotListener(hot.Tag, &hot)
+	defer recordHotListener(hot.Tag, nil)
+	current := hot
+	current.Settings = []byte(`{"clients":[]}`)
+	conflict := hot
+	conflict.Port++
+	recovery := &xray.Config{InboundConfigs: []xray.InboundConfig{conflict, current}}
+	retainStartedListeners(recovery, &xray.Config{})
+	if len(recovery.InboundConfigs) != 1 || !recovery.InboundConfigs[0].Equals(&current) {
+		t.Fatal("recovery lost a healthy hot listener or retained a conflicting port")
+	}
+	recordHotListener(hot.Tag, nil)
+	retainStartedListeners(recovery, &xray.Config{})
+	if len(recovery.InboundConfigs) != 0 {
+		t.Fatal("recovery restored a deleted listener")
+	}
+}
+
 func TestConfigPreviewPreservesOnlineClients(t *testing.T) {
 	setupInboundServiceTestDB(t)
 	p.SetOnlineClients([]string{"local"})
