@@ -1,9 +1,11 @@
 package job
 
 import (
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/superaddmin/SuperXray-gui/v2/logger"
 	"github.com/superaddmin/SuperXray-gui/v2/util/pathutil"
@@ -18,69 +20,157 @@ func NewClearLogsJob() *ClearLogsJob {
 	return new(ClearLogsJob)
 }
 
-// ensureFileExists creates the necessary directories and file if they don't exist
-func ensureFileExists(path string) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return err
-	}
+// Serialize the hourly append and the daily rotation of the persistent log.
+var logRotationMu sync.Mutex
 
-	file, err := pathutil.OpenFileUnder(dir, path, os.O_CREATE|os.O_RDWR, 0o600)
+// An external writer can keep appending during rotation. Remember the synced
+// prefix while retaining the source, then append only the delta on retry.
+type accessLogArchive struct {
+	accessLogCursor
+	destination os.FileInfo
+}
+
+func (a *accessLogArchive) appendSnapshot(source, destination string, scanned *accessLogCursor) error {
+	logRotationMu.Lock()
+	defer logRotationMu.Unlock()
+	src, err := pathutil.OpenFileUnder(filepath.Dir(source), source, os.O_RDWR, 0o600)
 	if err != nil {
 		return err
 	}
-	return file.Close()
+	defer src.Close()
+	info, err := src.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || (scanned != nil && !scanned.matches(src, info)) {
+		return errors.New("access log changed since scan")
+	}
+	if info.Size() == 0 {
+		*a = accessLogArchive{}
+		return nil
+	}
+	end := info.Size()
+	if scanned != nil {
+		end = scanned.offset
+	}
+	next := accessLogCursor{file: info, offset: end, tail: make([]byte, min(64, end))}
+	if _, err := src.ReadAt(next.tail, end-int64(len(next.tail))); err != nil {
+		return err
+	}
+	dst, err := pathutil.OpenFileUnder(filepath.Dir(destination), destination, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	before, err := dst.Stat()
+	if err != nil {
+		return errors.Join(err, dst.Close())
+	}
+	if !before.Mode().IsRegular() || os.SameFile(before, info) {
+		return errors.Join(errors.New("invalid access log archive"), dst.Close())
+	}
+	start := int64(0)
+	if a.destination != nil && os.SameFile(a.destination, before) && a.destination.Size() == before.Size() && a.offset <= end && a.matches(src, info) {
+		start = a.offset
+	}
+	written, err := io.CopyN(dst, io.NewSectionReader(src, start, end-start), end-start)
+	if err == nil {
+		err = dst.Sync()
+	}
+	var after os.FileInfo
+	if err == nil {
+		after, err = dst.Stat()
+	}
+	if err != nil {
+		// Roll back only our own append. Leave unknown external writes intact.
+		if current, statErr := dst.Stat(); statErr == nil && current.Size() == before.Size()+written {
+			err = errors.Join(err, dst.Truncate(before.Size()))
+		}
+		return errors.Join(err, dst.Close())
+	}
+	// Save progress before the final check, including failures after Sync.
+	*a = accessLogArchive{accessLogCursor: next, destination: after}
+	if err := dst.Close(); err != nil {
+		return err
+	}
+	if end != info.Size() || !next.matches(src, info) {
+		return errors.New("access log has unscanned or changed data")
+	}
+	if err := truncateUnchanged(src, info); err != nil {
+		return err
+	}
+	*a = accessLogArchive{}
+	return nil
 }
 
-// Here Run is an interface method of the Job interface
-func (j *ClearLogsJob) Run() {
-	logFiles := []string{xray.GetIPLimitLogPath(), xray.GetIPLimitBannedLogPath(), xray.GetAccessPersistentLogPath()}
-	logFilesPrev := []string{xray.GetIPLimitBannedPrevLogPath(), xray.GetAccessPersistentPrevLogPath()}
+func copyLogSnapshot(dst, src *os.File, info os.FileInfo) error {
+	if _, err := io.CopyN(dst, src, info.Size()); err != nil {
+		return err
+	}
+	if err := dst.Sync(); err != nil {
+		return err
+	}
+	return checkLogUnchanged(src, info)
+}
 
-	// Ensure all log files and their paths exist
-	for _, path := range append(logFiles, logFilesPrev...) {
-		if err := ensureFileExists(path); err != nil {
-			logger.Warning("Failed to ensure log file exists:", path, "-", err)
+func checkLogUnchanged(src *os.File, info os.FileInfo) error {
+	after, err := src.Stat()
+	if err != nil {
+		return err
+	}
+	if after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime()) {
+		return errors.New("log changed during rotation")
+	}
+	return nil
+}
+
+func truncateUnchanged(src *os.File, info os.FileInfo) error {
+	if err := checkLogUnchanged(src, info); err != nil {
+		return err
+	}
+	return src.Truncate(0)
+}
+
+// Publish a complete, synced snapshot before truncating the same source handle.
+func rotateDailyLog(source, previous string) error {
+	src, err := pathutil.OpenFileUnder(filepath.Dir(source), source, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	info, err := src.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("log is not a regular file")
+	}
+	if previous != "" {
+		dir := filepath.Dir(previous)
+		tmp, err := os.CreateTemp(dir, ".rotation-*")
+		if err != nil {
+			return err
+		}
+		defer os.Remove(tmp.Name())
+		if err := errors.Join(copyLogSnapshot(tmp, src, info), tmp.Close()); err != nil {
+			return err
+		}
+		if err := os.Rename(tmp.Name(), previous); err != nil {
+			return err
 		}
 	}
+	return truncateUnchanged(src, info)
+}
 
-	// Clear log files and copy to previous logs
-	for i := range len(logFiles) {
-		if i > 0 {
-			// Copy to previous logs
-			// #nosec G602 -- i > 0 and logFilesPrev has exactly one fewer entry than logFiles.
-			previousLogPath := logFilesPrev[i-1]
-			logFilePrev, err := pathutil.OpenFileUnder(filepath.Dir(previousLogPath), previousLogPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
-			if err != nil {
-				logger.Warning("Failed to open previous log file for writing:", previousLogPath, "-", err)
-				continue
-			}
-
-			logFile, err := pathutil.OpenFileUnder(filepath.Dir(logFiles[i]), logFiles[i], os.O_RDONLY, 0o600)
-			if err != nil {
-				logger.Warning("Failed to open current log file for reading:", logFiles[i], "-", err)
-				if closeErr := logFilePrev.Close(); closeErr != nil {
-					logger.Warning("Failed to close previous log file:", previousLogPath, "-", closeErr)
-				}
-				continue
-			}
-
-			_, err = io.Copy(logFilePrev, logFile)
-			if err != nil {
-				logger.Warning("Failed to copy log file:", logFiles[i], "to", previousLogPath, "-", err)
-			}
-
-			if closeErr := logFile.Close(); closeErr != nil {
-				logger.Warning("Failed to close current log file:", logFiles[i], "-", closeErr)
-			}
-			if closeErr := logFilePrev.Close(); closeErr != nil {
-				logger.Warning("Failed to close previous log file:", previousLogPath, "-", closeErr)
-			}
-		}
-
-		err := os.Truncate(logFiles[i], 0)
-		if err != nil {
-			logger.Warning("Failed to truncate log file:", logFiles[i], "-", err)
+func (j *ClearLogsJob) Run() {
+	logRotationMu.Lock()
+	defer logRotationMu.Unlock()
+	for _, pair := range []struct{ current, previous string }{
+		{xray.GetIPLimitLogPath(), ""},
+		{xray.GetIPLimitBannedLogPath(), xray.GetIPLimitBannedPrevLogPath()},
+		{xray.GetAccessPersistentLogPath(), xray.GetAccessPersistentPrevLogPath()},
+	} {
+		if err := rotateDailyLog(pair.current, pair.previous); err != nil {
+			logger.Warning("Failed to rotate log, source retained:", pair.current, err)
 		}
 	}
 }

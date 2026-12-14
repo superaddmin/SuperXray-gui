@@ -2,6 +2,8 @@ package job
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +15,8 @@ import (
 	"regexp"
 	"runtime"
 	"sort"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/superaddmin/SuperXray-gui/v2/database"
@@ -20,6 +24,7 @@ import (
 	"github.com/superaddmin/SuperXray-gui/v2/logger"
 	"github.com/superaddmin/SuperXray-gui/v2/util/pathutil"
 	"github.com/superaddmin/SuperXray-gui/v2/xray"
+	"gorm.io/gorm"
 )
 
 // IPWithTimestamp tracks an IP address with its last seen timestamp
@@ -30,11 +35,27 @@ type IPWithTimestamp struct {
 
 // CheckClientIpJob monitors client IP addresses from access logs and manages IP blocking based on configured limits.
 type CheckClientIpJob struct {
+	runMu         sync.Mutex
+	cursor        accessLogCursor
+	archive       accessLogArchive
+	pending       *accessLogBatch
 	lastClear     int64
 	disAllowedIps []string
 }
 
-var job *CheckClientIpJob
+// Keep only uncommitted users across transient failures. The fixed end
+// cursor ensures appends during recovery are handled by the next scan.
+type accessLogBatch struct {
+	end       accessLogCursor
+	remaining map[string]map[string]int64
+	clear     bool
+}
+
+type accessLogCursor struct {
+	file   os.FileInfo
+	offset int64
+	tail   []byte
+}
 
 const defaultXrayAPIPort = 62789
 
@@ -56,89 +77,51 @@ const defaultXrayAPIPort = 62789
 // that has really stopped using the config will drop out of the table
 // in a bounded time and free its slot.
 const ipStaleAfterSeconds = int64(30 * 60)
+const liveIPWindowSeconds = int64(120)
 
 // NewCheckClientIpJob creates a new client IP monitoring job instance.
 func NewCheckClientIpJob() *CheckClientIpJob {
-	job = new(CheckClientIpJob)
-	return job
+	return new(CheckClientIpJob)
 }
 
 func (j *CheckClientIpJob) Run() {
+	if !j.runMu.TryLock() {
+		return
+	}
+	defer j.runMu.Unlock()
 	if j.lastClear == 0 {
 		j.lastClear = time.Now().Unix()
 	}
-
-	shouldClearAccessLog := false
-	iplimitActive := j.hasLimitIp()
-	f2bInstalled := j.checkFail2BanInstalled()
-	isAccessLogAvailable := j.checkAccessLogAvailable(iplimitActive)
-
-	if isAccessLogAvailable {
-		if runtime.GOOS == "windows" {
-			if iplimitActive {
-				shouldClearAccessLog = j.processLogFile()
-			}
-		} else {
-			if iplimitActive {
-				if f2bInstalled {
-					shouldClearAccessLog = j.processLogFile()
-				} else {
-					if !f2bInstalled {
-						logger.Warning("[LimitIP] Fail2Ban is not installed, Please install Fail2Ban from the x-ui bash menu.")
-					}
-				}
-			}
+	accessPath, err := xray.GetAccessLogPath()
+	if err != nil || accessPath == "" || accessPath == "none" {
+		return
+	}
+	shouldClear := false
+	monitor := j.hasLimitIp()
+	if monitor && runtime.GOOS != "windows" && !j.checkFail2BanInstalled() {
+		logger.Warning("[LimitIP] Fail2Ban is not installed, Please install Fail2Ban from the x-ui bash menu.")
+		monitor = false
+	}
+	if monitor {
+		shouldClear, err = j.processLogFile(accessPath)
+		if err != nil {
+			logger.Warning("[LimitIP] cannot process access log:", err)
+			return
 		}
 	}
-
-	if shouldClearAccessLog || (isAccessLogAvailable && time.Now().Unix()-j.lastClear > 3600) {
-		j.clearAccessLog()
-	}
-}
-
-func (j *CheckClientIpJob) clearAccessLog() {
-	accessPersistentLogPath := xray.GetAccessPersistentLogPath()
-	logAccessP, err := pathutil.OpenFileUnder(filepath.Dir(accessPersistentLogPath), accessPersistentLogPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		j.checkError(err)
-		return
-	}
-	defer func() {
-		if err := logAccessP.Close(); err != nil {
-			j.checkError(err)
+	if shouldClear || j.archive.file != nil || time.Now().Unix()-j.lastClear > 3600 {
+		var scanned *accessLogCursor
+		if monitor {
+			scanned = &j.cursor
 		}
-	}()
-
-	accessLogPath, err := xray.GetAccessLogPath()
-	if err != nil {
-		j.checkError(err)
-		return
-	}
-
-	file, err := pathutil.OpenUnder(filepath.Dir(accessLogPath), accessLogPath)
-	if err != nil {
-		j.checkError(err)
-		return
-	}
-	defer func() {
-		if err := file.Close(); err != nil {
-			j.checkError(err)
+		if err := j.archive.appendSnapshot(accessPath, xray.GetAccessPersistentLogPath(), scanned); err != nil {
+			logger.Warning("[LimitIP] access log retained:", err)
+			return
 		}
-	}()
-
-	_, err = io.Copy(logAccessP, file)
-	if err != nil {
-		j.checkError(err)
-		return
+		j.lastClear = time.Now().Unix()
+		j.cursor = accessLogCursor{}
+		j.pending = nil
 	}
-
-	err = os.Truncate(accessLogPath, 0)
-	if err != nil {
-		j.checkError(err)
-		return
-	}
-
-	j.lastClear = time.Now().Unix()
 }
 
 func (j *CheckClientIpJob) hasLimitIp() bool {
@@ -193,34 +176,66 @@ func parseLimitClientsFromSettings(settingsText string) ([]model.Client, bool, e
 	return clients, true, nil
 }
 
-func (j *CheckClientIpJob) processLogFile() bool {
-
-	ipRegex := regexp.MustCompile(`from (?:tcp:|udp:)?\[?([0-9a-fA-F\.:]+)\]?:\d+ accepted`)
-	emailRegex := regexp.MustCompile(`email: (.+)$`)
-	timestampRegex := regexp.MustCompile(`^(\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2})`)
-
-	accessLogPath, err := xray.GetAccessLogPath()
-	if err != nil {
-		logger.Warning("failed to get access log path:", err)
+// Verify a short boundary marker as well as file identity. Copy-truncation
+// can refill the same file beyond the saved offset before the next tick.
+func (c *accessLogCursor) matches(file *os.File, info os.FileInfo) bool {
+	if c.file == nil || !os.SameFile(c.file, info) || info.Size() < c.offset {
 		return false
 	}
+	buf := make([]byte, len(c.tail))
+	_, err := file.ReadAt(buf, c.offset-int64(len(buf)))
+	return err == nil && bytes.Equal(buf, c.tail)
+}
+
+var (
+	ipRegex        = regexp.MustCompile(`from (?:tcp:|udp:)?\[?([0-9a-fA-F\.:]+)\]?:\d+ accepted`)
+	emailRegex     = regexp.MustCompile(`email: (.+)$`)
+	timestampRegex = regexp.MustCompile(`^(\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2})`)
+)
+
+func (j *CheckClientIpJob) processLogFile(accessLogPath string) (bool, error) {
 	file, err := pathutil.OpenUnder(filepath.Dir(accessLogPath), accessLogPath)
 	if err != nil {
-		logger.Warning("failed to open access log:", err)
-		return false
+		return false, err
 	}
-	defer func() {
-		if err := file.Close(); err != nil {
-			logger.Warning("failed to close access log:", err)
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return false, err
+	}
+	if j.pending != nil {
+		if j.pending.end.matches(file, info) {
+			return j.commitAccessLogBatch()
 		}
-	}()
-
-	// Track IPs with their last seen timestamp
+		// A replaced log must never inherit partially applied progress.
+		j.pending = nil
+	}
+	offset := int64(0)
+	if j.cursor.matches(file, info) {
+		offset = j.cursor.offset
+	}
 	inboundClientIps := make(map[string]map[string]int64, 100)
-
-	scanner := bufio.NewScanner(file)
-	for scanner.Scan() {
-		line := scanner.Text()
+	// Read a bounded snapshot. Leave an incomplete last line for the next run.
+	reader := bufio.NewReaderSize(io.NewSectionReader(file, offset, info.Size()-offset), 64*1024)
+	var skipped int64
+	for {
+		raw, err := reader.ReadSlice('\n')
+		if err == io.EOF {
+			break
+		}
+		if err == bufio.ErrBufferFull {
+			skipped += int64(len(raw))
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		offset += skipped + int64(len(raw))
+		if skipped > 0 {
+			skipped = 0
+			continue
+		}
+		line := strings.TrimRight(string(raw), "\r\n")
 
 		ipMatches := ipRegex.FindStringSubmatch(line)
 		if len(ipMatches) < 2 {
@@ -262,8 +277,19 @@ func (j *CheckClientIpJob) processLogFile() bool {
 		}
 	}
 
-	shouldCleanLog := false
-	for email, ipTimestamps := range inboundClientIps {
+	next := accessLogCursor{file: info, offset: offset, tail: make([]byte, min(64, offset))}
+	if _, err := file.ReadAt(next.tail, offset-int64(len(next.tail))); err != nil {
+		return false, err
+	}
+
+	j.pending = &accessLogBatch{end: next, remaining: inboundClientIps}
+	return j.commitAccessLogBatch()
+}
+
+func (j *CheckClientIpJob) commitAccessLogBatch() (bool, error) {
+	batch := j.pending
+	var failures error
+	for email, ipTimestamps := range batch.remaining {
 
 		// Convert to IPWithTimestamp slice
 		ipsWithTime := make([]IPWithTimestamp, 0, len(ipTimestamps))
@@ -272,17 +298,26 @@ func (j *CheckClientIpJob) processLogFile() bool {
 		}
 
 		clientIpsRecord, err := j.getInboundClientIps(email)
-		if err != nil {
-			if err := j.addInboundClientIps(email, ipsWithTime); err != nil {
-				logger.Warning("failed to add inbound client IPs:", err)
-			}
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			clientIpsRecord = &model.InboundClientIps{ClientEmail: email}
+		} else if err != nil {
+			failures = errors.Join(failures, err)
 			continue
 		}
-
-		shouldCleanLog = j.updateInboundClientIps(clientIpsRecord, email, ipsWithTime) || shouldCleanLog
+		clear, err := j.updateInboundClientIps(clientIpsRecord, email, ipsWithTime)
+		if err != nil {
+			failures = errors.Join(failures, err)
+			continue
+		}
+		delete(batch.remaining, email)
+		batch.clear = batch.clear || clear
 	}
-
-	return shouldCleanLog
+	if failures != nil {
+		return false, failures
+	}
+	j.cursor = batch.end
+	j.pending = nil
+	return batch.clear, nil
 }
 
 // mergeClientIps combines the persisted (old) and freshly observed (new)
@@ -334,7 +369,7 @@ func partitionLiveIps(ipMap map[string]int64, observedThisScan map[string]bool) 
 		// Consider an IP "live" if it was seen locally in this scan, OR if its
 		// timestamp from the synced database is very recent (e.g. within 2 minutes).
 		// This ensures cluster-wide limits work even if the IP was seen on another node.
-		if observedThisScan[ip] || now-ts < 120 {
+		if observedThisScan[ip] || now-ts < liveIPWindowSeconds {
 			live = append(live, entry)
 		} else {
 			historical = append(historical, entry)
@@ -346,32 +381,9 @@ func partitionLiveIps(ipMap map[string]int64, observedThisScan map[string]bool) 
 }
 
 func (j *CheckClientIpJob) checkFail2BanInstalled() bool {
-	cmd := "fail2ban-client"
-	args := []string{"-h"}
-	err := exec.Command(cmd, args...).Run()
-	return err == nil
-}
-
-func (j *CheckClientIpJob) checkAccessLogAvailable(iplimitActive bool) bool {
-	accessLogPath, err := xray.GetAccessLogPath()
-	if err != nil {
-		return false
-	}
-
-	if accessLogPath == "none" || accessLogPath == "" {
-		if iplimitActive {
-			logger.Warning("[LimitIP] Access log path is not set, Please configure the access log path in Xray configs.")
-		}
-		return false
-	}
-
-	return true
-}
-
-func (j *CheckClientIpJob) checkError(e error) {
-	if e != nil {
-		logger.Warning("client ip job err:", e)
-	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return exec.CommandContext(ctx, "fail2ban-client", "-h").Run() == nil
 }
 
 func (j *CheckClientIpJob) getInboundClientIps(clientEmail string) (*model.InboundClientIps, error) {
@@ -384,52 +396,22 @@ func (j *CheckClientIpJob) getInboundClientIps(clientEmail string) (*model.Inbou
 	return InboundClientIps, nil
 }
 
-func (j *CheckClientIpJob) addInboundClientIps(clientEmail string, ipsWithTime []IPWithTimestamp) error {
-	inboundClientIps := &model.InboundClientIps{}
-	jsonIps, err := json.Marshal(ipsWithTime)
-	j.checkError(err)
-
-	inboundClientIps.ClientEmail = clientEmail
-	inboundClientIps.Ips = string(jsonIps)
-
-	db := database.GetDB()
-	tx := db.Begin()
-
-	defer func() {
-		if err == nil {
-			tx.Commit()
-		} else {
-			tx.Rollback()
-		}
-	}()
-
-	err = tx.Save(inboundClientIps).Error
-	if err != nil {
-		return err
-	}
-	return nil
-}
-
-func (j *CheckClientIpJob) updateInboundClientIps(inboundClientIps *model.InboundClientIps, clientEmail string, newIpsWithTime []IPWithTimestamp) bool {
-	// Get the inbound configuration
+func (j *CheckClientIpJob) updateInboundClientIps(inboundClientIps *model.InboundClientIps, clientEmail string, newIpsWithTime []IPWithTimestamp) (bool, error) {
 	inbound, err := j.getInboundByEmail(clientEmail)
-	if err != nil {
-		logger.Errorf("failed to fetch inbound settings for email %s: %s", clientEmail, err)
-		return false
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
 	}
-
-	if inbound.Settings == "" {
-		logger.Debug("wrong data:", inbound)
-		return false
+	if err != nil {
+		return false, err
 	}
 
 	clients, ok, err := parseLimitClientsFromSettings(inbound.Settings)
 	if err != nil {
 		logger.Warningf("failed to parse inbound settings for %s: %v", clientEmail, err)
-		return false
+		return false, nil
 	}
 	if !ok {
-		return false
+		return false, nil
 	}
 
 	// Find the client's IP limit
@@ -441,15 +423,6 @@ func (j *CheckClientIpJob) updateInboundClientIps(inboundClientIps *model.Inboun
 			clientFound = true
 			break
 		}
-	}
-
-	if !clientFound || limitIp <= 0 || !inbound.Enable {
-		// No limit or inbound disabled, just update and return
-		jsonIps, _ := json.Marshal(newIpsWithTime)
-		inboundClientIps.Ips = string(jsonIps)
-		db := database.GetDB()
-		db.Save(inboundClientIps)
-		return false
 	}
 
 	// Parse old IPs from database
@@ -465,76 +438,70 @@ func (j *CheckClientIpJob) updateInboundClientIps(inboundClientIps *model.Inboun
 	// re-observed in a while. See mergeClientIps / #4077 for why.
 	ipMap := mergeClientIps(oldIpsWithTime, newIpsWithTime, time.Now().Unix()-ipStaleAfterSeconds)
 
-	// only ips seen in this scan count toward the limit. see
-	// partitionLiveIps.
+	// A first scan after restart or rotation can include an hour of old
+	// records. Only observations within the cluster live window count.
 	observedThisScan := make(map[string]bool, len(newIpsWithTime))
+	now := time.Now().Unix()
 	for _, ipTime := range newIpsWithTime {
-		observedThisScan[ipTime.IP] = true
+		if now-ipTime.Timestamp < liveIPWindowSeconds {
+			observedThisScan[ipTime.IP] = true
+		}
 	}
 	liveIps, historicalIps := partitionLiveIps(ipMap, observedThisScan)
 
-	shouldCleanLog := false
-	j.disAllowedIps = []string{}
-
-	// Open log file
-	ipLimitLogPath := xray.GetIPLimitLogPath()
-	logIpFile, err := pathutil.OpenFileUnder(filepath.Dir(ipLimitLogPath), ipLimitLogPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		logger.Errorf("failed to open IP limit log file: %s", err)
-		return false
-	}
-	defer func() {
-		if err := logIpFile.Close(); err != nil {
-			logger.Warning("failed to close IP limit log file:", err)
-		}
-	}()
-	ipLogger := log.New(logIpFile, "", log.LstdFlags)
-
-	// historical db-only ips are excluded from this count on purpose.
-	var keptLive []IPWithTimestamp
-	if len(liveIps) > limitIp {
-		shouldCleanLog = true
-
-		// protect the oldest live ip, ban newcomers.
-		keptLive = liveIps[:limitIp]
-		bannedLive := liveIps[limitIp:]
-
-		// log format is load-bearing: x-ui.sh create_iplimit_jails builds
-		// filter.d/3x-ipl.conf with
-		//   failregex = \[LIMIT_IP\]\s*Email\s*=\s*<F-USER>.+</F-USER>\s*\|\|\s*Disconnecting OLD IP\s*=\s*<ADDR>\s*\|\|\s*Timestamp\s*=\s*\d+
-		// don't change the wording.
-		for _, ipTime := range bannedLive {
-			j.disAllowedIps = append(j.disAllowedIps, ipTime.IP)
-			ipLogger.Printf("[LIMIT_IP] Email = %s || Disconnecting OLD IP = %s || Timestamp = %d", clientEmail, ipTime.IP, ipTime.Timestamp)
-		}
-
-		// force xray to drop existing connections from banned ips
-		j.disconnectClientTemporarily(inbound, clientEmail, clients)
-	} else {
-		keptLive = liveIps
+	j.disAllowedIps = nil
+	var banned []IPWithTimestamp
+	if clientFound && inbound.Enable && limitIp > 0 && len(liveIps) > limitIp {
+		banned = liveIps[limitIp:]
+		liveIps = liveIps[:limitIp]
 	}
 
-	// keep kept-live + historical in the blob so the panel keeps showing
-	// recently seen ips. banned live ips are already in the fail2ban log
-	// and will reappear in the next scan if they reconnect.
-	dbIps := make([]IPWithTimestamp, 0, len(keptLive)+len(historicalIps))
-	dbIps = append(dbIps, keptLive...)
+	// Every scan contains only a delta, even when limits are disabled.
+	// Commit the merged history before notifying fail2ban or disconnecting.
+	dbIps := make([]IPWithTimestamp, 0, len(liveIps)+len(historicalIps))
+	dbIps = append(dbIps, liveIps...)
 	dbIps = append(dbIps, historicalIps...)
-	jsonIps, _ := json.Marshal(dbIps)
-	inboundClientIps.Ips = string(jsonIps)
-
-	db := database.GetDB()
-	err = db.Save(inboundClientIps).Error
+	jsonIps, err := json.Marshal(dbIps)
 	if err != nil {
-		logger.Error("failed to save inboundClientIps:", err)
-		return false
+		return false, err
 	}
-
-	if len(j.disAllowedIps) > 0 {
-		logger.Infof("[LIMIT_IP] Client %s: Kept %d live IPs, queued %d new IPs for fail2ban", clientEmail, len(keptLive), len(j.disAllowedIps))
+	inboundClientIps.Ips = string(jsonIps)
+	if err := database.GetDB().Save(inboundClientIps).Error; err != nil {
+		return false, err
 	}
+	if len(banned) == 0 {
+		return false, nil
+	}
+	if err := logExcessIPs(clientEmail, banned); err != nil {
+		return false, err
+	}
+	for _, ip := range banned {
+		j.disAllowedIps = append(j.disAllowedIps, ip.IP)
+	}
+	j.disconnectClientTemporarily(inbound, clientEmail, clients)
+	logger.Infof("[LIMIT_IP] Client %s: Kept %d live IPs, queued %d new IPs for fail2ban", clientEmail, len(liveIps), len(banned))
+	return true, nil
+}
 
-	return shouldCleanLog
+// Append one complete user batch in the format consumed by x-ui.sh's jail.
+func logExcessIPs(clientEmail string, banned []IPWithTimestamp) error {
+	var lines bytes.Buffer
+	ipLogger := log.New(&lines, "", log.LstdFlags)
+	for _, ip := range banned {
+		ipLogger.Printf("[LIMIT_IP] Email = %s || Disconnecting OLD IP = %s || Timestamp = %d", clientEmail, ip.IP, ip.Timestamp)
+	}
+	logRotationMu.Lock()
+	defer logRotationMu.Unlock()
+	path := xray.GetIPLimitLogPath()
+	file, err := pathutil.OpenFileUnder(filepath.Dir(path), path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(lines.Bytes())
+	if closeErr := file.Close(); closeErr != nil {
+		logger.Warning("failed to close IP limit log file:", closeErr)
+	}
+	return err
 }
 
 // disconnectClientTemporarily removes and re-adds a client to force disconnect banned connections
@@ -673,7 +640,10 @@ func (j *CheckClientIpJob) getInboundByEmail(clientEmail string) (*model.Inbound
 	db := database.GetDB()
 	inbound := &model.Inbound{}
 
-	err := db.Model(&model.Inbound{}).Where("settings LIKE ?", "%"+clientEmail+"%").First(inbound).Error
+	err := db.Model(&model.Inbound{}).Where(`EXISTS (
+		SELECT 1 FROM json_each(CASE WHEN json_valid(inbounds.settings) THEN inbounds.settings END, '$.clients') AS c
+		WHERE c.type = 'object' AND json_extract(c.value, '$.email') = ?
+	)`, clientEmail).First(inbound).Error
 	if err != nil {
 		return nil, err
 	}

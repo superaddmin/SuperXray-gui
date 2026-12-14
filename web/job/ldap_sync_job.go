@@ -2,6 +2,7 @@ package job
 
 import (
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -19,6 +20,8 @@ var DefaultTruthyValues = []string{"true", "1", "yes", "on"}
 
 type LdapSyncJob struct {
 	runMu              sync.Mutex
+	scope              ldapScope
+	managedInbounds    map[string]int
 	referenceEmails    map[string]bool
 	directoryConfirmed bool
 	settingService     service.SettingService
@@ -26,40 +29,16 @@ type LdapSyncJob struct {
 	xrayService        service.XrayService
 }
 
-// --- Safe setting readers ---
-func getStringSetting(fn func() (string, error), name string) (string, bool) {
-	v, err := fn()
-	if err != nil {
-		logger.Warningf("LDAP sync: failed to load %s: %v", name, err)
-		return "", false
-	}
-	return v, true
+type ldapScope struct {
+	host, bindDN, baseDN, filter, attr string
+	port                               int
+	tls                                bool
 }
 
-func getIntSetting(fn func() (int, error), name string, fallback int) int {
-	v, err := fn()
-	if err != nil {
-		logger.Warningf("LDAP sync: failed to load %s: %v", name, err)
-		return fallback
-	}
-	return v
-}
-
-func getBoolSetting(fn func() (bool, error), name string) bool {
-	v, err := fn()
-	if err != nil {
-		logger.Warningf("LDAP sync: failed to load %s: %v", name, err)
-		return false
-	}
-	return v
-}
-
-func getStringSettingOr(fn func() (string, error), fallback string) string {
-	v, err := fn()
-	if err != nil || v == "" {
-		return fallback
-	}
-	return v
+func (j *LdapSyncJob) resetDirectory() {
+	j.referenceEmails = nil
+	j.directoryConfirmed = false
+	j.managedInbounds = nil
 }
 
 func NewLdapSyncJob() *LdapSyncJob {
@@ -77,40 +56,34 @@ func (j *LdapSyncJob) run(fetch func(ldaputil.Config) (map[string]bool, error)) 
 	defer j.runMu.Unlock()
 	logger.Info("LDAP sync job started")
 
-	enabled, err := j.settingService.GetLdapEnable()
-	if err != nil || !enabled {
-		logger.Warning("LDAP disabled or failed to fetch flag")
+	// Read the directory and its managed targets from the same snapshot.
+	revision := service.SettingsRevision()
+	settings, err := j.settingService.GetAllSetting()
+	if err != nil || !settings.LdapEnable {
+		j.resetDirectory()
+		logger.Warning("LDAP disabled or failed to load settings")
 		return
 	}
-
-	// --- LDAP fetch ---
-	host, ok := getStringSetting(j.settingService.GetLdapHost, "ldapHost")
-	if !ok {
-		return
-	}
-	bindDN, _ := getStringSetting(j.settingService.GetLdapBindDN, "ldapBindDN")
-	ldapPass, _ := getStringSetting(j.settingService.GetLdapPassword, "ldapPassword")
-	baseDN, ok := getStringSetting(j.settingService.GetLdapBaseDN, "ldapBaseDN")
-	if !ok {
-		return
-	}
-	userFilter, _ := getStringSetting(j.settingService.GetLdapUserFilter, "ldapUserFilter")
-	userAttr, _ := getStringSetting(j.settingService.GetLdapUserAttr, "ldapUserAttr")
-	vlessField, _ := getStringSetting(j.settingService.GetLdapVlessField, "ldapVlessField")
-	truthyRaw, _ := getStringSetting(j.settingService.GetLdapTruthyValues, "ldapTruthyValues")
-
 	cfg := ldaputil.Config{
-		Host:       host,
-		Port:       getIntSetting(j.settingService.GetLdapPort, "ldapPort", 389),
-		UseTLS:     getBoolSetting(j.settingService.GetLdapUseTLS, "ldapUseTLS"),
-		BindDN:     bindDN,
-		Password:   ldapPass,
-		BaseDN:     baseDN,
-		UserFilter: userFilter,
-		UserAttr:   userAttr,
-		FlagField:  getStringSettingOr(j.settingService.GetLdapFlagField, vlessField),
-		TruthyVals: truthyValuesOrDefault(truthyRaw),
-		Invert:     getBoolSetting(j.settingService.GetLdapInvertFlag, "ldapInvertFlag"),
+		Host:       settings.LdapHost,
+		Port:       settings.LdapPort,
+		UseTLS:     settings.LdapUseTLS,
+		BindDN:     settings.LdapBindDN,
+		Password:   settings.LdapPassword,
+		BaseDN:     settings.LdapBaseDN,
+		UserFilter: settings.LdapUserFilter,
+		UserAttr:   settings.LdapUserAttr,
+		FlagField:  settings.LdapFlagField,
+		TruthyVals: truthyValuesOrDefault(settings.LdapTruthyValues),
+		Invert:     settings.LdapInvertFlag,
+	}
+	if cfg.FlagField == "" {
+		cfg.FlagField = settings.LdapVlessField
+	}
+	scope := ldapScope{host: cfg.Host, port: cfg.Port, tls: cfg.UseTLS, bindDN: cfg.BindDN, baseDN: cfg.BaseDN, filter: cfg.UserFilter, attr: cfg.UserAttr}
+	if scope != j.scope || !settings.LdapAutoDelete {
+		j.resetDirectory()
+		j.scope = scope
 	}
 
 	flags, err := fetch(cfg)
@@ -119,10 +92,23 @@ func (j *LdapSyncJob) run(fetch func(ldaputil.Config) (map[string]bool, error)) 
 		return
 	}
 	logger.Infof("Fetched %d LDAP flags", len(flags))
+	// A slow search can outlive the administrator's authorization. Re-read
+	// the snapshot as direct repository writes may bypass SettingsRevision.
+	stillAuthorized := func() bool {
+		current, err := j.settingService.GetAllSetting()
+		if err != nil || revision != service.SettingsRevision() || *current != *settings {
+			j.resetDirectory()
+			logger.Warning("LDAP sync cancelled: settings changed or unavailable")
+			return false
+		}
+		return true
+	}
+	if !stillAuthorized() {
+		return
+	}
 
 	// --- Load all inbounds and all clients once ---
-	inboundTagsRaw, _ := getStringSetting(j.settingService.GetLdapInboundTags, "ldapInboundTags")
-	inboundTags := splitConfiguredTags(inboundTagsRaw)
+	inboundTags := splitConfiguredTags(settings.LdapInboundTags)
 	inbounds, err := j.inboundService.GetAllInbounds()
 	if err != nil {
 		logger.Warning("Failed to get inbounds:", err)
@@ -159,10 +145,10 @@ func (j *LdapSyncJob) run(fetch func(ldaputil.Config) (map[string]bool, error)) 
 	}
 
 	// --- Prepare batch operations ---
-	autoCreate := getBoolSetting(j.settingService.GetLdapAutoCreate, "ldapAutoCreate")
-	defGB := getIntSetting(j.settingService.GetLdapDefaultTotalGB, "ldapDefaultTotalGB", 0)
-	defExpiryDays := getIntSetting(j.settingService.GetLdapDefaultExpiryDays, "ldapDefaultExpiryDays", 0)
-	defLimitIP := getIntSetting(j.settingService.GetLdapDefaultLimitIP, "ldapDefaultLimitIP", 0)
+	autoCreate := settings.LdapAutoCreate
+	defGB := settings.LdapDefaultTotalGB
+	defExpiryDays := settings.LdapDefaultExpiryDays
+	defLimitIP := settings.LdapDefaultLimitIP
 
 	clientsToCreate := map[string][]model.Client{} // tag -> []new clients
 	clientsToEnable := map[string][]string{}       // tag -> []email
@@ -214,18 +200,28 @@ func (j *LdapSyncJob) run(fetch func(ldaputil.Config) (map[string]bool, error)) 
 	}
 
 	// --- Auto delete clients not in LDAP ---
-	autoDelete := getBoolSetting(j.settingService.GetLdapAutoDelete, "ldapAutoDelete")
-	if !autoDelete {
-		j.referenceEmails = nil
-		j.directoryConfirmed = false
+	if !settings.LdapAutoDelete || !stillAuthorized() {
 		return
+	}
+	// A prior directory read cannot authorize deletion in a different
+	// inbound, including a replacement reusing the old tag.
+	targets := make(map[string]int, len(resolvedTags))
+	for _, tag := range resolvedTags {
+		targets[tag] = inboundMap[tag].Id
+	}
+	if !maps.Equal(j.managedInbounds, targets) {
+		j.resetDirectory()
+		j.managedInbounds = targets
 	}
 	if len(resolvedTags) == 0 || !j.allowAutoDelete(flags, managedEmails) {
 		logger.Warningf("LDAP auto-delete skipped: fetched %d users, reference count %d", len(flags), len(j.referenceEmails))
 		return
 	}
 	for _, tag := range resolvedTags {
-		j.deleteClientsNotInLDAP(tag, flags)
+		j.deleteClientsNotInLDAP(tag, flags, stillAuthorized)
+		if !j.directoryConfirmed {
+			return
+		}
 	}
 }
 
@@ -326,7 +322,7 @@ func (j *LdapSyncJob) batchSetEnable(ib *model.Inbound, emails []string, enable 
 }
 
 // deleteClientsNotInLDAP deletes clients not in LDAP using batches and a single restart
-func (j *LdapSyncJob) deleteClientsNotInLDAP(inboundTag string, ldapEmails map[string]bool) {
+func (j *LdapSyncJob) deleteClientsNotInLDAP(inboundTag string, ldapEmails map[string]bool, stillAuthorized func() bool) {
 	inbounds, err := j.inboundService.GetAllInbounds()
 	if err != nil {
 		logger.Warning("Failed to get inbounds for deletion:", err)
@@ -335,9 +331,15 @@ func (j *LdapSyncJob) deleteClientsNotInLDAP(inboundTag string, ldapEmails map[s
 
 	batchSize := 50 //  clients in 1 batch
 	restartNeeded := false
+	defer func() {
+		if restartNeeded {
+			j.xrayService.SetToNeedRestart()
+			logger.Info("Xray restart scheduled after batch deletion")
+		}
+	}()
 
 	for _, ib := range inbounds {
-		if ib.Tag != inboundTag {
+		if ib.Tag != inboundTag || ib.Id != j.managedInbounds[inboundTag] {
 			continue
 		}
 		clients, err := j.inboundService.GetClients(ib)
@@ -376,6 +378,9 @@ func (j *LdapSyncJob) deleteClientsNotInLDAP(inboundTag string, ldapEmails map[s
 					clientKey = c.ID
 				}
 
+				if !stillAuthorized() {
+					return
+				}
 				if _, err := j.inboundService.DelInboundClient(ib.Id, clientKey); err != nil {
 					logger.Warningf("Failed to delete client %s from inbound id=%d(tag=%s): %v",
 						c.Email, ib.Id, ib.Tag, err)
@@ -389,11 +394,6 @@ func (j *LdapSyncJob) deleteClientsNotInLDAP(inboundTag string, ldapEmails map[s
 		}
 	}
 
-	// One time after all batches
-	if restartNeeded {
-		j.xrayService.SetToNeedRestart()
-		logger.Info("Xray restart scheduled after batch deletion")
-	}
 }
 
 // clientsToJSON serializes an array of clients to JSON
