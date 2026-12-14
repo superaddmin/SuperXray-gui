@@ -30,7 +30,7 @@ func TestMigratedXHTTPSubscriptionsRetainSessionSettings(t *testing.T) {
 			inbound := matrixInbound(protocol, 12345, client)
 			inbound.StreamSettings = `{"network":"xhttp","security":"none","xhttpSettings":{"path":"/fixture","mode":"auto","extra":{"sessionPlacement":"header","sessionKey":"X-Fixture","sessionIDTable":"Base62","sessionIDLength":"8-16"}}}`
 			normalizeSubscriptionFixture(t, inbound)
-			link := base.getLink(cloneMatrixInbound(inbound), client.Email)
+			link := base.getLink(cloneMatrixInbound(inbound), client)
 			var extraText string
 			if protocol == model.VMESS {
 				data, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(link, "vmess://"))
@@ -81,7 +81,7 @@ func TestMigratedHysteriaHopSurvivesLinksJSONAndClash(t *testing.T) {
 	inbound := matrixHysteriaInbound(12345, client)
 	normalizeSubscriptionFixture(t, inbound)
 	base := &SubService{address: "fixture.example.test", remarkModel: "-ieo"}
-	link, err := url.Parse(base.getLink(cloneMatrixInbound(inbound), client.Email))
+	link, err := url.Parse(base.getLink(cloneMatrixInbound(inbound), client))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func TestMigratedXMCUsesSupportedSubscriptionTargets(t *testing.T) {
 	inbound.StreamSettings = `{"network":"tcp","security":"none","finalmask":{"tcp":[{"type":"xmc","settings":{"password":"fixture-password","profiles":[{"username":"Fixture_1","uuid":"00000000-0000-4000-8000-000000000001","texturesValue":"fixture-value","texturesSignature":"fixture-signature"}]}}]}}`
 	normalizeSubscriptionFixture(t, inbound)
 	base := &SubService{address: "fixture.example.test", remarkModel: "-ieo"}
-	link, err := url.Parse(base.getLink(cloneMatrixInbound(inbound), client.Email))
+	link, err := url.Parse(base.getLink(cloneMatrixInbound(inbound), client))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +170,7 @@ func TestLegacyInsecureTLSUsesSupportedSubscriptionTargets(t *testing.T) {
 	}
 	normalizeSubscriptionFixture(t, inbound)
 	base := &SubService{address: "fixture.example.test", remarkModel: "-ieo"}
-	link, err := url.Parse(base.getLink(cloneMatrixInbound(inbound), client.Email))
+	link, err := url.Parse(base.getLink(cloneMatrixInbound(inbound), client))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +234,7 @@ func TestSubscriptionsAcceptMissingAndMalformedOptionalStreamFields(t *testing.T
 				client := matrixClient("fixture@example.test")
 				inbound := matrixInbound(protocol, 12345, client)
 				inbound.StreamSettings = raw
-				if link := base.getLink(cloneMatrixInbound(inbound), client.Email); link == "" {
+				if link := base.getLink(cloneMatrixInbound(inbound), client); link == "" {
 					t.Fatal("optional fields prevented URI generation")
 				}
 				if configs := jsonService.getConfig(cloneMatrixInbound(inbound), client, base.address); len(configs) != 1 {

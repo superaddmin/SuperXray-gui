@@ -123,6 +123,7 @@ func (s *SubClashService) buildClashEntries(inbounds []*model.Inbound, subId str
 		if clients == nil {
 			continue
 		}
+		workingInbound.ClientStats = subscriptionClientStats(clients, inbound.ClientStats)
 		if len(workingInbound.Listen) > 0 && workingInbound.Listen[0] == '@' && s.SubService != nil {
 			listen, port, streamSettings, err := s.SubService.getFallbackMaster(workingInbound.Listen, workingInbound.StreamSettings)
 			if err == nil {

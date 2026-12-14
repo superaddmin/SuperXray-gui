@@ -29,7 +29,7 @@ func TestUpstreamTLSCipherSuitesShareLinks(t *testing.T) {
 				encoded, _ := json.Marshal(stream)
 				inbound.StreamSettings = string(encoded)
 				before := inbound.StreamSettings
-				fields := upstreamShareFields(t, svc.getLink(inbound, client.Email))
+				fields := upstreamShareFields(t, svc.getLink(inbound, client))
 				wantFingerprint := fingerprint
 				if wantFingerprint == "" {
 					wantFingerprint = "unsafe"
@@ -52,7 +52,7 @@ func TestUpstreamTLSCipherSuitesExternalProxyIsolation(t *testing.T) {
 			client := matrixClient("external-cipher@example.test")
 			inbound := matrixInbound(protocol, 443, client)
 			inbound.StreamSettings = `{"network":"tcp","security":"tls","tlsSettings":{"cipherSuites":"base-suite","settings":{"fingerprint":""}},"externalProxy":[{"dest":"first.example.test","port":443,"forceTls":"same","cipherSuites":"host-suite","fingerprint":"firefox"},{"dest":"second.example.test","port":443,"forceTls":"same"},{"dest":"plain.example.test","port":80,"forceTls":"none","cipherSuites":"ignored-suite"}]}`
-			links := strings.Split(svc.getLink(inbound, client.Email), "\n")
+			links := strings.Split(svc.getLink(inbound, client), "\n")
 			if len(links) != 3 {
 				t.Fatalf("links = %d, want 3", len(links))
 			}
@@ -75,7 +75,7 @@ func TestUpstreamTLSWithoutCipherSuitesDoesNotForceFingerprint(t *testing.T) {
 	client := matrixClient("no-cipher@example.test")
 	inbound := matrixInbound(model.VLESS, 443, client)
 	inbound.StreamSettings = `{"network":"tcp","security":"tls","tlsSettings":{"settings":{"fingerprint":""}}}`
-	fields := upstreamShareFields(t, svc.getLink(inbound, client.Email))
+	fields := upstreamShareFields(t, svc.getLink(inbound, client))
 	if fields["cs"] != "" || fields["fp"] != "" {
 		t.Fatalf("empty TLS fields changed = %#v", fields)
 	}

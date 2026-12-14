@@ -82,7 +82,8 @@ func NewSubJsonService(fragment string, noises string, mux string, rules string,
 	}
 
 	validatedMux := ""
-	if mux != "" && json.Valid([]byte(mux)) {
+	mux = strings.TrimSpace(mux)
+	if strings.HasPrefix(mux, "{") && json.Valid([]byte(mux)) {
 		validatedMux = mux
 	}
 
@@ -171,6 +172,9 @@ func (s *SubJsonService) buildJSONConfigs(inbounds []*model.Inbound, subId, host
 		if clients == nil {
 			continue
 		}
+		workingInbound := *inbound
+		workingInbound.ClientStats = subscriptionClientStats(clients, inbound.ClientStats)
+		inbound = &workingInbound
 		if len(inbound.Listen) > 0 && inbound.Listen[0] == '@' {
 			listen, port, streamSettings, err := s.SubService.getFallbackMaster(inbound.Listen, inbound.StreamSettings)
 			if err == nil {
@@ -250,6 +254,7 @@ func (s *SubJsonService) getConfig(inbound *model.Inbound, client model.Client, 
 			if newStream["security"] != "tls" {
 				newStream["security"] = "tls"
 				newStream["tlsSettings"] = map[string]any{}
+				delete(newStream, "realitySettings")
 			}
 		case "none":
 			if newStream["security"] != "none" {
@@ -351,16 +356,23 @@ func (s *SubJsonService) streamData(stream string) (map[string]any, bool) {
 	}
 	unsupportedTLS := false
 	security, _ := streamSettings["security"].(string)
+	// Only export the active, client-facing projection. Imported settings can
+	// retain credentials in an inactive server transport block.
+	tlsSettings, _ := streamSettings["tlsSettings"].(map[string]any)
+	realitySettings, _ := streamSettings["realitySettings"].(map[string]any)
+	for key := range streamSettings {
+		if strings.EqualFold(key, "tlsSettings") || strings.EqualFold(key, "realitySettings") {
+			delete(streamSettings, key)
+		}
+	}
 	switch security {
 	case "tls":
-		tlsSettings, _ := streamSettings["tlsSettings"].(map[string]any)
 		clientSettings, _ := tlsSettings["settings"].(map[string]any)
 		legacyInsecure, _ := tlsSettings["allowInsecure"].(bool)
 		clientInsecure, _ := clientSettings["allowInsecure"].(bool)
 		unsupportedTLS = legacyInsecure || clientInsecure
 		streamSettings["tlsSettings"] = s.tlsData(tlsSettings)
 	case "reality":
-		realitySettings, _ := streamSettings["realitySettings"].(map[string]any)
 		streamSettings["realitySettings"] = s.realityData(realitySettings)
 	}
 	delete(streamSettings, "sockopt")
@@ -549,7 +561,7 @@ func (s *SubJsonService) genVless(inbound *model.Inbound, streamSettings json_ut
 		user["flow"] = client.Flow
 		if outbound.Mux != nil {
 			var mux map[string]any
-			if json.Unmarshal(outbound.Mux, &mux) == nil {
+			if json.Unmarshal(outbound.Mux, &mux) == nil && mux != nil {
 				mux["concurrency"] = -1
 				if raw, err := json.Marshal(mux); err == nil {
 					outbound.Mux = raw

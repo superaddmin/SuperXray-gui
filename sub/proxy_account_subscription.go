@@ -55,7 +55,7 @@ func proxyAccountsFromInbound(inbound *model.Inbound) ([]proxyAccount, string, e
 	if err := json.Unmarshal([]byte(inbound.Settings), &settings); err != nil {
 		return nil, "", err
 	}
-	topLevelSubID := strings.TrimSpace(stringFromAny(settings["subId"]))
+	topLevelSubID := firstString(settings, "subId", "subID", "sub_id")
 	rawAccounts, _ := settings["accounts"].([]any)
 	accounts := make([]proxyAccount, 0, len(rawAccounts))
 	for _, rawAccount := range rawAccounts {

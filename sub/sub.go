@@ -10,13 +10,13 @@ import (
 	"net"
 	"net/http"
 	"strconv"
-	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/superaddmin/SuperXray-gui/v2/logger"
 	"github.com/superaddmin/SuperXray-gui/v2/util/common"
 	"github.com/superaddmin/SuperXray-gui/v2/util/trustedproxy"
+	"github.com/superaddmin/SuperXray-gui/v2/web/entity"
 	"github.com/superaddmin/SuperXray-gui/v2/web/global"
 	"github.com/superaddmin/SuperXray-gui/v2/web/locale"
 	"github.com/superaddmin/SuperXray-gui/v2/web/middleware"
@@ -111,15 +111,16 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 		return nil, err
 	}
 
-	// Set base_path based on LinksPath so subscription handlers can build
-	// consistent absolute URLs when a custom subscription path is configured.
-	basePath := LinksPath
-	if basePath != "/" && !strings.HasSuffix(basePath, "/") {
-		basePath += "/"
+	routes := entity.AllSetting{
+		SubEnable: true, SubPath: LinksPath,
+		SubJsonEnable: subJsonEnable, SubJsonPath: JsonPath,
+		SubClashEnable: subClashEnable, SubClashPath: ClashPath,
 	}
-	// logger.Debug("sub: Setting base_path to:", basePath)
+	if err := routes.CheckSubscriptionSettings(); err != nil {
+		return nil, err
+	}
 	engine.Use(func(c *gin.Context) {
-		c.Set("base_path", basePath)
+		c.Set("base_path", routes.SubPath)
 	})
 
 	Encrypt, err := s.settingService.GetSubEncrypt()
@@ -203,7 +204,7 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 	g := engine.Group("/")
 
 	s.sub = NewSUBController(
-		g, LinksPath, JsonPath, ClashPath, subJsonEnable, subClashEnable, Encrypt, ShowInfo, RemarkModel, SubUpdates,
+		g, routes.SubPath, routes.SubJsonPath, routes.SubClashPath, subJsonEnable, subClashEnable, Encrypt, ShowInfo, RemarkModel, SubUpdates,
 		SubJsonFragment, SubJsonNoises, SubJsonMux, SubJsonRules, SubTitle, SubSupportUrl,
 		SubProfileUrl, SubAnnounce, SubEnableRouting, SubRoutingRules, SubClashFullTemplateEnable).
 		WithSettingService(&s.settingService)

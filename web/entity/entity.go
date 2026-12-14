@@ -3,10 +3,13 @@ package entity
 
 import (
 	"crypto/tls"
+	"encoding/json"
 	"math"
 	"net"
+	"path"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/superaddmin/SuperXray-gui/v2/util/common"
 	"github.com/superaddmin/SuperXray-gui/v2/util/netproxy"
@@ -181,25 +184,8 @@ func (s *AllSetting) CheckValid() error {
 			s.WebBasePath += "/"
 		}
 	}
-	if !strings.HasPrefix(s.SubPath, "/") {
-		s.SubPath = "/" + s.SubPath
-	}
-	if !strings.HasSuffix(s.SubPath, "/") {
-		s.SubPath += "/"
-	}
-
-	if !strings.HasPrefix(s.SubJsonPath, "/") {
-		s.SubJsonPath = "/" + s.SubJsonPath
-	}
-	if !strings.HasSuffix(s.SubJsonPath, "/") {
-		s.SubJsonPath += "/"
-	}
-
-	if !strings.HasPrefix(s.SubClashPath, "/") {
-		s.SubClashPath = "/" + s.SubClashPath
-	}
-	if !strings.HasSuffix(s.SubClashPath, "/") {
-		s.SubClashPath += "/"
+	if err := s.CheckSubscriptionSettings(); err != nil {
+		return err
 	}
 
 	_, err := time.LoadLocation(s.TimeLocation)
@@ -236,6 +222,43 @@ func (s *AllSetting) CheckValid() error {
 	}
 	s.SubClashRuleProviderBase = normalizedBase
 
+	return nil
+}
+
+// CheckSubscriptionSettings normalizes route prefixes using the same path
+// semantics as Gin, before any route can be registered.
+func (s *AllSetting) CheckSubscriptionSettings() error {
+	seen := make(map[string]bool)
+	for _, route := range []struct {
+		name    string
+		prefix  *string
+		enabled bool
+	}{
+		{"subPath", &s.SubPath, s.SubEnable},
+		{"subJsonPath", &s.SubJsonPath, s.SubEnable && s.SubJsonEnable},
+		{"subClashPath", &s.SubClashPath, s.SubEnable && s.SubClashEnable},
+	} {
+		if !route.enabled {
+			continue
+		}
+		raw := strings.TrimSpace(*route.prefix)
+		if raw == "" || strings.ContainsAny(raw, ":*?#\\") || strings.ContainsFunc(raw, unicode.IsControl) {
+			return common.NewErrorf("%s must be a non-empty literal path", route.name)
+		}
+		prefix := path.Join("/", raw)
+		if prefix != "/" {
+			prefix += "/"
+		}
+		*route.prefix = prefix
+		if seen[prefix] {
+			return common.NewErrorf("%s conflicts with another enabled subscription path", route.name)
+		}
+		seen[prefix] = true
+	}
+	s.SubJsonMux = strings.TrimSpace(s.SubJsonMux)
+	if s.SubJsonMux != "" && (s.SubJsonMux[0] != '{' || !json.Valid([]byte(s.SubJsonMux))) {
+		return common.NewError("subJsonMux must be a JSON object")
+	}
 	return nil
 }
 

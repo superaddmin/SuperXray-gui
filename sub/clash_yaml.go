@@ -31,6 +31,20 @@ func quoteAmbiguousYAMLScalars(v any) any {
 	}
 	rv := reflect.ValueOf(v)
 	switch rv.Kind() {
+	case reflect.Struct:
+		if _, ok := v.(ClashConfig); !ok {
+			return v
+		}
+		fields := make(yaml.MapSlice, 0, rv.NumField())
+		for i := range rv.NumField() {
+			key, option, _ := strings.Cut(rv.Type().Field(i).Tag.Get("yaml"), ",")
+			field := rv.Field(i)
+			if option == "omitempty" && field.Len() == 0 {
+				continue
+			}
+			fields = append(fields, yaml.MapItem{Key: key, Value: quoteAmbiguousYAMLScalars(field.Interface())})
+		}
+		return fields
 	case reflect.Map:
 		out := make(map[string]any, rv.Len())
 		iter := rv.MapRange()

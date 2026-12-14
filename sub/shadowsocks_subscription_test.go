@@ -15,7 +15,8 @@ func TestGenShadowsocksLinkLegacyDoesNotRequireServerPassword(t *testing.T) {
 		StreamSettings: `{"network":"tcp","security":"none"}`,
 	}
 
-	link := (&SubService{address: "vpn.example", remarkModel: "-ieo"}).genShadowsocksLink(inbound, "ss@example")
+	client := model.Client{Email: "ss@example", Password: "client-password", Enable: true}
+	link := (&SubService{address: "vpn.example", remarkModel: "-ieo"}).genShadowsocksLink(inbound, client)
 
 	if !strings.HasPrefix(link, "ss://") {
 		t.Fatalf("link = %q, want ss:// prefix", link)

@@ -11,6 +11,44 @@ func TestAllSettingCheckValidAcceptsEmptyPanelProxy(t *testing.T) {
 	}
 }
 
+func TestSubscriptionPrefixesAndMux(t *testing.T) {
+	for _, prefix := range []string{"", "  ", "sub", "/sub//", "/foo/../sub", "/:id", "/*catchAll", "/bad?query", "/bad#fragment", "/bad\npath"} {
+		s := validAllSettingForTest()
+		s.SubEnable, s.SubJsonEnable, s.SubJsonPath = true, true, prefix
+		if s.CheckValid() == nil {
+			t.Errorf("invalid or conflicting path accepted: %q", prefix)
+		}
+	}
+	s := validAllSettingForTest()
+	s.SubEnable, s.SubJsonPath, s.SubPath = true, "/a/b", " a//b "
+	if err := s.CheckValid(); err != nil || s.SubPath != "/a/b/" {
+		t.Fatalf("normalize with disabled JSON endpoint: %s, %v", s.SubPath, err)
+	}
+	for _, mux := range []string{"null", "[]", "true", "{invalid"} {
+		s.SubJsonMux = mux
+		if s.CheckValid() == nil {
+			t.Errorf("invalid mux accepted: %q", mux)
+		}
+	}
+}
+
+func TestDisabledSubscriptionPathsArePreservedUntilEnabled(t *testing.T) {
+	s := validAllSettingForTest()
+	s.SubEnable = true
+	s.SubJsonPath, s.SubClashPath = "/old/:json", "/*old"
+	if err := s.CheckValid(); err != nil || s.SubJsonPath != "/old/:json" || s.SubClashPath != "/*old" {
+		t.Fatalf("disabled subscription paths should be left untouched: %v", err)
+	}
+	s.SubJsonEnable = true
+	if s.CheckValid() == nil {
+		t.Error("enabled JSON route must be validated")
+	}
+	s.SubJsonEnable, s.SubClashEnable = false, true
+	if s.CheckValid() == nil {
+		t.Error("enabled Clash route must be validated")
+	}
+}
+
 func TestAllSettingCheckValidRejectsInvalidPanelProxy(t *testing.T) {
 	for _, proxyURL := range []string{"ftp://127.0.0.1:21", "http://", "socks5://"} {
 		t.Run(proxyURL, func(t *testing.T) {

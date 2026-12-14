@@ -128,6 +128,9 @@ func (s *SubService) buildLinks(inbounds []*model.Inbound, subId string) ([]stri
 		if clients == nil {
 			continue
 		}
+		workingInbound := *inbound
+		workingInbound.ClientStats = subscriptionClientStats(clients, inbound.ClientStats)
+		inbound = &workingInbound
 		if len(inbound.Listen) > 0 && inbound.Listen[0] == '@' {
 			listen, port, streamSettings, err := s.getFallbackMaster(inbound.Listen, inbound.StreamSettings)
 			if err == nil {
@@ -138,7 +141,7 @@ func (s *SubService) buildLinks(inbounds []*model.Inbound, subId string) ([]stri
 		}
 		for _, client := range clients {
 			if client.Enable && client.SubID == subId {
-				if links := s.getLink(inbound, client.Email); links != "" {
+				if links := s.getLink(inbound, client); links != "" {
 					result = append(result, links)
 				}
 				ct := s.getClientTraffics(inbound.ClientStats, client.Email)
@@ -178,6 +181,9 @@ func (s *SubService) buildLinks(inbounds []*model.Inbound, subId string) ([]stri
 func (s *SubService) getInboundsBySubId(subId string) ([]*model.Inbound, error) {
 	db := database.GetDB()
 	var inbounds []*model.Inbound
+	// SQLite's one-argument TRIM only removes spaces. Match the whitespace
+	// accepted by strings.TrimSpace when reading proxy account aliases.
+	const spaces = " \t\n\v\f\r\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
 	// allow "hysteria2" so imports stored with the literal v2 protocol
 	// string still surface here (#4081). WireGuard stores subscription
 	// metadata on settings.peers instead of settings.clients.
@@ -193,10 +199,18 @@ func (s *SubService) getInboundsBySubId(subId string) ([]*model.Inbound, error) 
 			OR (
 				protocol IN ?
 				AND (
-					COALESCE(JSON_EXTRACT(inbounds.settings, '$.subId'), JSON_EXTRACT(inbounds.settings, '$.subID'), JSON_EXTRACT(inbounds.settings, '$.sub_id')) = ?
+					COALESCE(
+						NULLIF(TRIM(JSON_EXTRACT(inbounds.settings, '$.subId'), ?), ''),
+						NULLIF(TRIM(JSON_EXTRACT(inbounds.settings, '$.subID'), ?), ''),
+						NULLIF(TRIM(JSON_EXTRACT(inbounds.settings, '$.sub_id'), ?), '')
+					) = ?
 					OR EXISTS (
 						SELECT 1 FROM JSON_EACH(JSON_EXTRACT(inbounds.settings, '$.accounts')) AS account
-						WHERE COALESCE(JSON_EXTRACT(account.value, '$.subId'), JSON_EXTRACT(account.value, '$.subID'), JSON_EXTRACT(account.value, '$.sub_id')) = ?
+						WHERE COALESCE(
+							NULLIF(TRIM(JSON_EXTRACT(account.value, '$.subId'), ?), ''),
+							NULLIF(TRIM(JSON_EXTRACT(account.value, '$.subID'), ?), ''),
+							NULLIF(TRIM(JSON_EXTRACT(account.value, '$.sub_id'), ?), '')
+						) = ?
 					)
 				)
 			)
@@ -207,11 +221,31 @@ func (s *SubService) getInboundsBySubId(subId string) ([]*model.Inbound, error) 
 					WHERE JSON_EXTRACT(peer.value, '$.subId') = ?
 				)
 			)
-		)`, true, subscriptionStandardClientProtocols(), subId, subscriptionProxyAccountProtocols(), subId, subId, subscriptionPeerProtocols(), subId).Find(&inbounds).Error
+		)`, true, subscriptionStandardClientProtocols(), subId, subscriptionProxyAccountProtocols(),
+		spaces, spaces, spaces, subId, spaces, spaces, spaces, subId, subscriptionPeerProtocols(), subId).Find(&inbounds).Error
 	if err != nil {
 		return nil, err
 	}
 	return inbounds, nil
+}
+
+// Traffic is keyed only by email. Never attribute a shared or empty key to
+// an individual subscriber, even when the other matching client is disabled.
+func subscriptionClientStats(clients []model.Client, stats []xray.ClientTraffic) []xray.ClientTraffic {
+	if len(stats) == 0 {
+		return nil
+	}
+	counts := make(map[string]int, len(clients))
+	for _, client := range clients {
+		counts[client.Email]++
+	}
+	var visible []xray.ClientTraffic
+	for _, stat := range stats {
+		if strings.TrimSpace(stat.Email) != "" && counts[stat.Email] == 1 {
+			visible = append(visible, stat)
+		}
+	}
+	return visible
 }
 
 func (s *SubService) getClientTraffics(traffics []xray.ClientTraffic, email string) xray.ClientTraffic {
@@ -251,18 +285,18 @@ func (s *SubService) getFallbackMaster(dest string, streamSettings string) (stri
 	return inbound.Listen, inbound.Port, string(modifiedStream), nil
 }
 
-func (s *SubService) getLink(inbound *model.Inbound, email string) string {
+func (s *SubService) getLink(inbound *model.Inbound, client model.Client) string {
 	switch inbound.Protocol {
 	case "vmess":
-		return s.genVmessLink(inbound, email)
+		return s.genVmessLink(inbound, client)
 	case "vless":
-		return s.genVlessLink(inbound, email)
+		return s.genVlessLink(inbound, client)
 	case "trojan":
-		return s.genTrojanLink(inbound, email)
+		return s.genTrojanLink(inbound, client)
 	case "shadowsocks":
-		return s.genShadowsocksLink(inbound, email)
+		return s.genShadowsocksLink(inbound, client)
 	case "hysteria", "hysteria2":
-		return s.genHysteriaLink(inbound, email)
+		return s.genHysteriaLink(inbound, client)
 	}
 	return ""
 }
@@ -283,14 +317,14 @@ type NormalizedNode struct {
 	OriginalInbound        *model.Inbound
 }
 
-// normalizeClientNode 将入站和客户端邮箱归一化为后续订阅编码器可复用的节点模型。
-func (s *SubService) normalizeClientNode(inbound *model.Inbound, email string) (NormalizedNode, bool) {
-	stream := unmarshalStreamSettings(inbound.StreamSettings)
-	clients, _ := s.inboundService.GetClients(inbound)
-	clientIndex := findClientIndex(clients, email)
-	if clientIndex < 0 || clientIndex >= len(clients) {
+// Keep the exact client selected by subscription ID. Imported clients can
+// share the same (possibly empty) email but have different credentials.
+func (s *SubService) normalizeClientNode(inbound *model.Inbound, client model.Client) (NormalizedNode, bool) {
+	clients, err := s.inboundService.GetClients(inbound)
+	if err != nil || !slices.Contains(clients, client) {
 		return NormalizedNode{}, false
 	}
+	stream := unmarshalStreamSettings(inbound.StreamSettings)
 	settings := map[string]any{}
 	if inbound.Settings != "" {
 		if !decodeJSONString(inbound.Settings, &settings, "normalized inbound settings") {
@@ -304,7 +338,7 @@ func (s *SubService) normalizeClientNode(inbound *model.Inbound, email string) (
 		Protocol:        inbound.Protocol,
 		Address:         s.resolveInboundAddress(inbound),
 		Port:            inbound.Port,
-		Client:          clients[clientIndex],
+		Client:          client,
 		Stream:          stream,
 		Settings:        settings,
 		StreamNetwork:   network,
@@ -337,14 +371,15 @@ func (s *SubService) normalizeWireguardPeerNode(inbound *model.Inbound, peer wir
 
 // Protocol link generators are intentionally ordered as:
 // vmess -> vless -> trojan -> shadowsocks -> hysteria.
-func (s *SubService) genVmessLink(inbound *model.Inbound, email string) string {
+func (s *SubService) genVmessLink(inbound *model.Inbound, client model.Client) string {
 	if inbound.Protocol != model.VMESS {
 		return ""
 	}
-	node, ok := s.normalizeClientNode(inbound, email)
+	node, ok := s.normalizeClientNode(inbound, client)
 	if !ok {
 		return ""
 	}
+	email := client.Email
 	obj := map[string]any{
 		"v":    "2",
 		"add":  node.Address,
@@ -371,14 +406,15 @@ func (s *SubService) genVmessLink(inbound *model.Inbound, email string) string {
 	return buildVmessLink(obj)
 }
 
-func (s *SubService) genVlessLink(inbound *model.Inbound, email string) string {
+func (s *SubService) genVlessLink(inbound *model.Inbound, client model.Client) string {
 	if inbound.Protocol != model.VLESS {
 		return ""
 	}
-	node, ok := s.normalizeClientNode(inbound, email)
+	node, ok := s.normalizeClientNode(inbound, client)
 	if !ok {
 		return ""
 	}
+	email := client.Email
 	uuid := node.Client.ID
 	params := make(map[string]string)
 	params["type"] = node.StreamNetwork
@@ -425,14 +461,15 @@ func (s *SubService) genVlessLink(inbound *model.Inbound, email string) string {
 	return buildLinkWithParams(link, params, s.genRemark(inbound, email, ""))
 }
 
-func (s *SubService) genTrojanLink(inbound *model.Inbound, email string) string {
+func (s *SubService) genTrojanLink(inbound *model.Inbound, client model.Client) string {
 	if inbound.Protocol != model.Trojan {
 		return ""
 	}
-	node, ok := s.normalizeClientNode(inbound, email)
+	node, ok := s.normalizeClientNode(inbound, client)
 	if !ok {
 		return ""
 	}
+	email := client.Email
 	password := encodeUserinfo(node.Client.Password)
 	params := make(map[string]string)
 	params["type"] = node.StreamNetwork
@@ -472,14 +509,15 @@ func (s *SubService) genTrojanLink(inbound *model.Inbound, email string) string 
 	return buildLinkWithParams(link, params, s.genRemark(inbound, email, ""))
 }
 
-func (s *SubService) genShadowsocksLink(inbound *model.Inbound, email string) string {
+func (s *SubService) genShadowsocksLink(inbound *model.Inbound, client model.Client) string {
 	if inbound.Protocol != model.Shadowsocks {
 		return ""
 	}
-	node, ok := s.normalizeClientNode(inbound, email)
+	node, ok := s.normalizeClientNode(inbound, client)
 	if !ok {
 		return ""
 	}
+	email := client.Email
 	inboundPassword, _ := node.Settings["password"].(string)
 	method, _ := node.Settings["method"].(string)
 	if method == "" {
@@ -526,14 +564,15 @@ func (s *SubService) genShadowsocksLink(inbound *model.Inbound, email string) st
 	return buildLinkWithParams(link, params, s.genRemark(inbound, email, ""))
 }
 
-func (s *SubService) genHysteriaLink(inbound *model.Inbound, email string) string {
+func (s *SubService) genHysteriaLink(inbound *model.Inbound, client model.Client) string {
 	if !model.IsHysteria(inbound.Protocol) {
 		return ""
 	}
-	node, ok := s.normalizeClientNode(inbound, email)
+	node, ok := s.normalizeClientNode(inbound, client)
 	if !ok {
 		return ""
 	}
+	email := client.Email
 	auth := encodeUserinfo(node.Client.Auth)
 	params := make(map[string]string)
 
@@ -658,15 +697,6 @@ func resolveTargetAddress(listen, fallbackHost string) string {
 
 func (s *SubService) resolveInboundAddress(inbound *model.Inbound) string {
 	return resolveTargetAddress(inbound.Listen, s.address)
-}
-
-func findClientIndex(clients []model.Client, email string) int {
-	for i, client := range clients {
-		if client.Email == email {
-			return i
-		}
-	}
-	return -1
 }
 
 func unmarshalStreamSettings(streamSettings string) map[string]any {

@@ -83,7 +83,7 @@ func TestSubscriptionOutputMatrixCoversLinksJSONAndClash(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			link := subService.getLink(cloneMatrixInbound(tc.inbound), tc.client.Email)
+			link := subService.getLink(cloneMatrixInbound(tc.inbound), tc.client)
 			for _, want := range tc.linkContains {
 				if !strings.Contains(link, want) {
 					t.Fatalf("subscription link for %s missing %q:\n%s", tc.name, want, link)
@@ -316,7 +316,7 @@ func TestPublicInboundDoesNotUseFallbackMaster(t *testing.T) {
 	publicInbound.Listen = "203.0.113.10"
 	service := &SubService{address: "panel.example", remarkModel: "-ieo"}
 
-	link := service.genVlessLink(publicInbound, client.Email)
+	link := service.genVlessLink(publicInbound, client)
 
 	if !strings.Contains(link, "@203.0.113.10:12010") {
 		t.Fatalf("public inbound link should use its own listen/port, got %q", link)
@@ -663,7 +663,7 @@ func TestHysteriaLinkEncodesAuthUserinfo(t *testing.T) {
 	inbound := matrixHysteriaInbound(12014, client)
 	service := &SubService{address: "vpn.example", remarkModel: "-ieo"}
 
-	link := service.genHysteriaLink(inbound, client.Email)
+	link := service.genHysteriaLink(inbound, client)
 
 	if !strings.Contains(link, "hysteria2://hy2%2Fauth%3Dwith%20padding@vpn.example:12014") {
 		t.Fatalf("hysteria auth userinfo is not URI-encoded safely: %s", link)
@@ -700,7 +700,7 @@ func TestTrojanLinkEncodesPasswordUserinfo(t *testing.T) {
 	inbound := matrixInbound(model.Trojan, 12016, client)
 	service := &SubService{address: "vpn.example", remarkModel: "-ieo"}
 
-	link := service.genTrojanLink(inbound, client.Email)
+	link := service.genTrojanLink(inbound, client)
 
 	if !strings.Contains(link, "trojan://tr%2Foj%3Dan%20pass@vpn.example:12016") {
 		t.Fatalf("trojan password userinfo is not URI-encoded safely: %s", link)
@@ -724,7 +724,7 @@ func TestHysteriaExternalProxyLinkKeepsUdpHopMport(t *testing.T) {
 	inbound.StreamSettings = string(streamJSON)
 	service := &SubService{address: "vpn.example", remarkModel: "-ieo"}
 
-	link := service.genHysteriaLink(inbound, client.Email)
+	link := service.genHysteriaLink(inbound, client)
 
 	if !strings.Contains(link, "hysteria2://matrix-hy2-auth@edge.example:443") {
 		t.Fatalf("hysteria external proxy endpoint missing: %s", link)
@@ -746,7 +746,7 @@ func TestNormalizeClientNodeReturnsClientMetadata(t *testing.T) {
 	})
 	service := &SubService{address: "vpn.example"}
 
-	node, ok := service.normalizeClientNode(inbound, client.Email)
+	node, ok := service.normalizeClientNode(inbound, client)
 	if !ok {
 		t.Fatalf("normalizeClientNode returned false")
 	}
@@ -762,12 +762,12 @@ func TestNormalizeClientNodeReturnsClientMetadata(t *testing.T) {
 }
 
 func TestNormalizeClientNodeRejectsMissingClient(t *testing.T) {
-	missingEmail := "missing@example"
+	missing := matrixClient("missing@example")
 	presentClient := matrixClient("matrix-present@example")
 	tests := []struct {
 		name    string
 		inbound *model.Inbound
-		link    func(*SubService, *model.Inbound, string) string
+		link    func(*SubService, *model.Inbound, model.Client) string
 	}{
 		{
 			name:    "vmess",
@@ -805,10 +805,10 @@ func TestNormalizeClientNodeRejectsMissingClient(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if _, ok := service.normalizeClientNode(tt.inbound, missingEmail); ok {
+			if _, ok := service.normalizeClientNode(tt.inbound, missing); ok {
 				t.Fatalf("normalizeClientNode should reject missing client")
 			}
-			if link := tt.link(service, tt.inbound, missingEmail); link != "" {
+			if link := tt.link(service, tt.inbound, missing); link != "" {
 				t.Fatalf("generated link with missing client = %q, want empty string", link)
 			}
 		})
@@ -1007,7 +1007,7 @@ func TestExternalProxyMalformedEntriesDoNotPanic(t *testing.T) {
 	subService := &SubService{address: "vpn.example", remarkModel: "-ieo"}
 	jsonService := &SubJsonService{configJson: map[string]any{}, SubService: subService}
 
-	link := subService.genVlessLink(cloneMatrixInbound(inbound), client.Email)
+	link := subService.genVlessLink(cloneMatrixInbound(inbound), client)
 	if !strings.Contains(link, "valid.example:9443") {
 		t.Fatalf("plain subscription should keep valid external proxy only, got %q", link)
 	}
