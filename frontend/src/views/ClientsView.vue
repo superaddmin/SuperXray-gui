@@ -299,8 +299,9 @@ const rows = computed<AggregatedClientRow[]>(() =>
     if (!protocolSupportsClients(inbound.protocol)) {
       return [];
     }
+    const statsByEmail = new Map(inbound.clientStats?.map((item) => [item.email, item]));
     return getInboundClients(inbound).map((client, index) => {
-      const stats = inbound.clientStats?.find((item) => item.email === client.email);
+      const stats = statsByEmail.get(client.email);
       const credential = getClientPrimaryId(inbound.protocol, client);
       const expiryTime = Number(stats?.expiryTime || client.expiryTime || 0);
       const used = Number(stats?.up || 0) + Number(stats?.down || 0);
@@ -492,6 +493,7 @@ async function toggleClient(row: AggregatedClientRow) {
         clientId,
         {
           id: inbound.id,
+          revision: inbound.revision,
           settings: stringifyJson({ clients: [{ ...row.client, enable: enabled }] }),
         },
         { notifyOnError: false },

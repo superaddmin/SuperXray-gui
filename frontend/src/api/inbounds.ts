@@ -30,6 +30,18 @@ export function updateInbound(
   return postForm<Inbound>(legacyEndpoints.inbounds.update(id), inboundToForm(data), options);
 }
 
+export function setInboundEnabled(
+  inbound: Pick<Inbound, 'id' | 'revision'>,
+  enable: boolean,
+  options?: ApiRequestOptions,
+): Promise<Inbound> {
+  return postForm<Inbound>(
+    legacyEndpoints.inbounds.update(inbound.id),
+    { enableOnly: true, enable, revision: inbound.revision },
+    options,
+  );
+}
+
 export function deleteInbound(id: number, options?: ApiRequestOptions): Promise<number> {
   return postForm<number>(legacyEndpoints.inbounds.delete(id), {}, options);
 }
@@ -77,6 +89,7 @@ export function updateInboundClient(
     legacyEndpoints.inbounds.updateClient(clientId),
     {
       id: data.id,
+      revision: data.revision,
       settings: data.settings,
     },
     options,
@@ -143,15 +156,12 @@ export function clearClientIps(email: string, options?: ApiRequestOptions): Prom
 function inboundToForm(data: InboundForm) {
   return {
     id: data.id,
-    up: data.up,
-    down: data.down,
+    revision: data.revision,
     total: data.total,
-    allTime: data.allTime,
     remark: data.remark,
     enable: data.enable,
     expiryTime: data.expiryTime,
     trafficReset: data.trafficReset,
-    lastTrafficResetTime: data.lastTrafficResetTime,
     listen: data.listen,
     port: data.port,
     protocol: data.protocol,

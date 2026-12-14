@@ -36,6 +36,55 @@ import {
   upsertRoutingRule,
 } from '../src/utils/xrayCompat.ts';
 
+test('structured template updates retain extension fields and allow explicitly clearing known fields', () => {
+  const form = {
+    tag: 'direct',
+    protocol: 'freedom',
+    sendThrough: '',
+    settingsJson: '{}',
+    streamSettingsJson: '{}',
+    proxySettingsJson: '{}',
+    muxJson: '{}',
+  };
+  const outbound = upsertOutbound({ outbounds: [{ extra: 7, mux: { enabled: true } }] }, 0, form);
+  assert.deepEqual(outbound.outbounds, [{ tag: 'direct', protocol: 'freedom', extra: 7 }]);
+  assert.throws(() => upsertOutbound(outbound, 0, { ...form, settingsJson: '[]' }), /JSON object/);
+  const dns = upsertDnsServer(
+    { dns: { servers: [{ port: 53, skipFallback: true, extra: 7 }] } },
+    0,
+    {
+      address: 'dns.example',
+      domainsText: '',
+      expectIPsText: '',
+      clientIP: '',
+      queryStrategy: '',
+      skipFallback: false,
+    },
+  );
+  assert.deepEqual(dns.dns, {
+    servers: [{ address: 'dns.example', port: 53, extra: 7 }],
+    queryStrategy: 'UseIP',
+  });
+  assert.deepEqual(
+    upsertFakeDns({ fakedns: [{ extra: 7 }] }, 0, {
+      ipPool: '198.18.0.0/15',
+      poolSize: 512,
+    }).fakedns,
+    [{ ipPool: '198.18.0.0/15', poolSize: 512, extra: 7 }],
+  );
+  const strategy = { type: 'leastLoad', settings: { expected: 2 } };
+  const balancer = upsertBalancer({ routing: { balancers: [{ extra: 7, strategy }] } }, 0, {
+    tag: 'pool',
+    selectorText: 'server',
+    fallbackTag: '',
+    strategy: strategy.type,
+  });
+  assert.deepEqual(getBalancerRows(balancer)[0].extra, 7);
+  assert.deepEqual(balancer.routing, {
+    balancers: [{ tag: 'pool', selector: ['server'], extra: 7, strategy }],
+  });
+});
+
 test('AdGuard Family DNS installs the family protection IPv4 and IPv6 resolvers', () => {
   const family = DNS_PRESET_OPTIONS.find((item) => item.name === 'Adguard Family DNS');
   assert.ok(family);

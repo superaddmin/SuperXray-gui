@@ -536,10 +536,28 @@ export function parseInboundSniffingSettings(
   return parseJsonObject<InboundSniffingSettings>(inbound.sniffing, defaultSniffingSettings());
 }
 
+export async function runClientBatch<Row extends { key: string }>(
+  rows: readonly Row[],
+  action: (row: Row) => Promise<unknown>,
+) {
+  const failedKeys: string[] = [];
+  let firstError = '';
+  for (const row of rows) {
+    try {
+      await action(row);
+    } catch (caught) {
+      failedKeys.push(row.key);
+      if (!firstError)
+        firstError = caught instanceof Error ? caught.message : 'Client operation failed';
+    }
+  }
+  return { failedKeys, firstError };
+}
+
 export function getInboundClients(
   inbound: Pick<Inbound, 'settings' | 'protocol'>,
+  settings = parseInboundSettings(inbound),
 ): InboundClient[] {
-  const settings = parseInboundSettings(inbound);
   if (inbound.protocol === 'wireguard') {
     const normalized = normalizeWireguardSettings(settings);
     return Array.isArray(normalized.peers) ? normalized.peers.filter(isWireguardPeer) : [];
@@ -679,6 +697,20 @@ export function defaultStreamSettings(
       },
     },
   };
+}
+
+export function mergeTlsCertificates(
+  certificates: unknown[],
+  fields: { certificateFile: string; keyFile: string } | { certificate: string[]; key: string[] },
+): unknown[] {
+  const first = {
+    oneTimeLoading: false,
+    usage: 'encipherment',
+    buildChain: false,
+    ...asRecord(certificates[0]),
+  } as Record<string, unknown>;
+  for (const key of ['certificateFile', 'keyFile', 'certificate', 'key']) delete first[key];
+  return [{ ...first, ...fields }, ...certificates.slice(1)];
 }
 
 export function applyPanelDefaultTlsCertificate(
@@ -1276,6 +1308,7 @@ export function buildClientShareLink(
   inbound: Inbound,
   client: InboundClient,
   options: ShareLinkBuildOptions = {},
+  settings?: InboundSettings,
 ): string {
   if (!getClientPrimaryId(inbound.protocol, client)) {
     return '';
@@ -1285,21 +1318,45 @@ export function buildClientShareLink(
     return buildVmessShareLink(inbound, client, options);
   }
   if (inbound.protocol === 'vless') {
-    return buildVlessShareLink(inbound, client, options);
+    return buildVlessShareLink(inbound, client, options, settings);
   }
   if (inbound.protocol === 'trojan') {
     return buildTrojanShareLink(inbound, client, options);
   }
   if (inbound.protocol === 'shadowsocks') {
-    return buildShadowsocksShareLink(inbound, client, options);
+    return buildShadowsocksShareLink(inbound, client, options, settings);
   }
   if (inbound.protocol === 'hysteria' || inbound.protocol === 'hysteria2') {
     return buildHysteriaShareLink(inbound, client, options);
   }
   if (inbound.protocol === 'wireguard') {
-    return buildWireguardShareLink(inbound, client, options);
+    return buildWireguardShareLink(inbound, client, options, settings);
   }
   return '';
+}
+
+export function hasInboundShareLinks(inbound: Inbound): boolean {
+  const settings = parseInboundSettings(inbound);
+  if (inbound.protocol === 'http' || inbound.protocol === 'mixed') {
+    if (!Array.isArray(settings.accounts) || !settings.accounts.length) return !!settings.subId;
+    return settings.accounts.some((raw) => {
+      const account = normalizeProxyAccount(raw);
+      return account.enable !== false && account.enabled !== false;
+    });
+  }
+  if (
+    inbound.protocol === 'shadowsocks' &&
+    isSingleUserShadowsocks2022(getShadowsocksMethod(settings))
+  ) {
+    return !!settings.password;
+  }
+  return getInboundClients(inbound, settings).some((client) => {
+    if (!getClientPrimaryId(inbound.protocol, client)) return false;
+    if (inbound.protocol === 'wireguard')
+      return !!(client.privateKey && (settings.pubKey || settings.secretKey));
+    if (inbound.protocol === 'shadowsocks') return !!client.password;
+    return ['vmess', 'vless', 'trojan', 'hysteria', 'hysteria2'].includes(inbound.protocol);
+  });
 }
 
 export function buildInboundShareLinks(inbound: Inbound): string[] {
@@ -1308,19 +1365,22 @@ export function buildInboundShareLinks(inbound: Inbound): string[] {
   }
 
   const targetsForClient = (clientEmail = '') => buildShareLinkTargets(inbound, clientEmail);
+  const settings = parseInboundSettings(inbound);
 
   if (
     inbound.protocol === 'shadowsocks' &&
-    isSingleUserShadowsocks2022(getShadowsocksMethod(inbound))
+    isSingleUserShadowsocks2022(getShadowsocksMethod(settings))
   ) {
     return targetsForClient()
-      .map((target) => buildSingleUserShadowsocksShareLink(inbound, target))
+      .map((target) => buildSingleUserShadowsocksShareLink(inbound, target, settings))
       .filter(hasText);
   }
 
-  return getInboundClients(inbound)
+  return getInboundClients(inbound, settings)
     .flatMap((client) =>
-      targetsForClient(client.email).map((target) => buildClientShareLink(inbound, client, target)),
+      targetsForClient(client.email).map((target) =>
+        buildClientShareLink(inbound, client, target, settings),
+      ),
     )
     .filter(hasText);
 }
@@ -1451,8 +1511,8 @@ function buildVlessShareLink(
   inbound: Inbound,
   client: InboundClient,
   options: ShareLinkBuildOptions,
+  settings = parseInboundSettings(inbound),
 ): string {
-  const settings = parseInboundSettings(inbound);
   const stream = parseInboundStreamSettings(inbound);
   const security = resolveShareSecurity(stream, options.forceTls);
   const network = stream.network || 'tcp';
@@ -1501,12 +1561,12 @@ function buildShadowsocksShareLink(
   inbound: Inbound,
   client: InboundClient,
   options: ShareLinkBuildOptions,
+  settings = parseInboundSettings(inbound),
 ): string {
   if (!client.password) {
     return '';
   }
 
-  const settings = parseInboundSettings(inbound);
   const method = normalizeShadowsocksMethod(client.method || getShadowsocksMethod(settings));
   if (!method) {
     return '';
@@ -1529,8 +1589,8 @@ function buildShadowsocksShareLink(
 function buildSingleUserShadowsocksShareLink(
   inbound: Inbound,
   options: ShareLinkBuildOptions,
+  settings: InboundSettings,
 ): string {
-  const settings = parseInboundSettings(inbound);
   const method = normalizeShadowsocksMethod(getShadowsocksMethod(settings));
   const serverPassword = String(settings.password || '');
   if (!method || !serverPassword) {
@@ -1584,12 +1644,12 @@ function buildWireguardShareLink(
   inbound: Inbound,
   client: InboundClient,
   options: ShareLinkBuildOptions,
+  settings = parseInboundSettings(inbound),
 ): string {
   if (!client.privateKey) {
     return '';
   }
 
-  const settings = parseInboundSettings(inbound);
   const serverPublicKey =
     settings.pubKey ||
     (settings.secretKey ? generateWireguardKeypair(settings.secretKey).publicKey : '');

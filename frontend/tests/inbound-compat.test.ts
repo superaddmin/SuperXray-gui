@@ -10,6 +10,8 @@ import {
   defaultInboundSettings,
   defaultStreamSettings,
   generateBulkClientProfiles,
+  hasInboundShareLinks,
+  mergeTlsCertificates,
   mergeXhttpSettings,
   mergeSubscriptionEndpointDefaults,
   normalizeFinalmaskForXray,
@@ -20,6 +22,7 @@ import {
   resolveXhttpHost,
   resolveXhttpExtraSettings,
   resolveHysteriaUdpHop,
+  runClientBatch,
   separateInboundClients,
   validateHysteriaQuicFormInput,
   validateFinalmaskForXray,
@@ -29,6 +32,61 @@ import {
   validateTunSettings,
 } from '../src/utils/inboundCompat.ts';
 import { protocolSupportsShareLink } from '../src/schemas/protocolRegistry.ts';
+
+test('batch failures retain retry keys while processing all later rows', async () => {
+  const seen: string[] = [];
+  const rows = ['a', 'b', 'c', 'd'].map((key) => ({ key }));
+  const result = await runClientBatch(rows, async ({ key }) => {
+    seen.push(key);
+    if (key === 'b' || key === 'd') throw new Error('failed ' + key);
+  });
+  assert.deepEqual(seen, ['a', 'b', 'c', 'd']);
+  assert.deepEqual(result, { failedKeys: ['b', 'd'], firstError: 'failed b' });
+});
+
+test('TLS editor preserves metadata and other certificates when switching from files to inline', () => {
+  const original = [
+    { certificateFile: 'old', keyFile: 'k', oneTimeLoading: true, extra: 1 },
+    { certificateFile: 'second', keyFile: 'second-key' },
+  ];
+  const edited = mergeTlsCertificates(original, { certificate: ['cert'], key: ['key'] });
+  assert.deepEqual(edited, [
+    {
+      certificate: ['cert'],
+      key: ['key'],
+      oneTimeLoading: true,
+      usage: 'encipherment',
+      buildChain: false,
+      extra: 1,
+    },
+    original[1],
+  ]);
+  assert.equal(original[0].certificateFile, 'old');
+});
+
+test('share exports read the complete client JSON only once per inbound', () => {
+  let reads = 0;
+  const clients = Array.from({ length: 200 }, (_, i) => ({ id: 'id-' + i, email: 'mail-' + i }));
+  const raw = JSON.stringify({ clients, encryption: 'none' });
+  const inbound = {
+    protocol: 'vless',
+    listen: '203.0.113.15',
+    port: 443,
+    remark: 'test',
+    get settings() {
+      reads++;
+      return raw;
+    },
+    streamSettings: '{"network":"tcp","security":"none"}',
+  } as never;
+  assert.equal(hasInboundShareLinks(inbound), true);
+  assert.equal(reads, 1);
+  reads = 0;
+  const links = buildInboundShareLinks(inbound);
+  assert.equal(links.length, clients.length);
+  assert.equal(reads, 1);
+  assert.match(links[199], /^vless:\/\/id-199@/);
+});
 
 test('26.10.10 stream aliases migrate without dropping unknown fields', () => {
   const stream = normalizeInboundStreamCompatibility({

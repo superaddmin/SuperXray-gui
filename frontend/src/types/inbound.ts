@@ -30,6 +30,7 @@ export interface ClientTraffic {
 
 export interface Inbound {
   id: number;
+  revision?: string;
   up: number;
   down: number;
   total: number;
@@ -49,7 +50,10 @@ export interface Inbound {
   sniffing: string;
 }
 
-export type InboundForm = Omit<Inbound, 'id' | 'clientStats' | 'tag'> & {
+export type InboundForm = Omit<
+  Inbound,
+  'id' | 'clientStats' | 'tag' | 'up' | 'down' | 'allTime' | 'lastTrafficResetTime'
+> & {
   id?: number;
   clientStats?: ClientTraffic[];
   tag?: string;
@@ -57,6 +61,7 @@ export type InboundForm = Omit<Inbound, 'id' | 'clientStats' | 'tag'> & {
 
 export interface InboundClientForm {
   id: number;
+  revision?: string;
   settings: string;
 }
 

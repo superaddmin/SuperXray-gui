@@ -1347,6 +1347,21 @@ const warpBaseSettings = shallowRef<WarpBaseSettings | null>(null);
 const dnsPolicyForm = reactive<DnsPolicyForm>(createDnsPolicyForm());
 const runtimePolicyForm = reactive<RuntimePolicyForm>(createRuntimePolicyForm());
 const observatoryForm = reactive<ObservatoryForm>(createObservatoryForm());
+const structuredSnapshot = computed(() =>
+  JSON.stringify([dnsPolicyForm, runtimePolicyForm, observatoryForm]),
+);
+const loadedStructuredSnapshot = ref(structuredSnapshot.value);
+const structuredEditing = computed(
+  () =>
+    outboundModalOpen.value ||
+    residentialIpModalOpen.value ||
+    routingRuleModalOpen.value ||
+    dnsServerModalOpen.value ||
+    fakeDnsModalOpen.value ||
+    balancerModalOpen.value ||
+    reverseModalOpen.value ||
+    structuredSnapshot.value !== loadedStructuredSnapshot.value,
+);
 const gatewayEgressNetwork = reactive({ ...DEFAULT_GATEWAY_EGRESS_MVP_NETWORK_STRATEGY });
 const xrayWorkspaceSections = computed(() => [
   {
@@ -1828,11 +1843,14 @@ function requireParsedTemplateObject(): JsonObject | null {
   return current;
 }
 
-function applyTemplateConfig(nextTemplate: JsonObject) {
+function applyTemplateConfig(
+  nextTemplate: JsonObject,
+  applied?: 'dns' | 'runtime' | 'observatory',
+) {
   const formatted = JSON.stringify(nextTemplate, null, 2);
   configText.value = formatted;
   error.value = '';
-  syncStructuredFormsFromConfig(nextTemplate);
+  syncStructuredFormsFromConfig(nextTemplate, applied);
 }
 
 function applyGatewayEgressMvp() {
@@ -1869,10 +1887,23 @@ function downloadGatewayEgressManifest() {
   downloadText('gateway-egress-mvp.csv', gatewayEgressManifestCsv.value, 'text/csv;charset=utf-8');
 }
 
-function syncStructuredFormsFromConfig(config: JsonValue | null | undefined) {
-  Object.assign(dnsPolicyForm, createDnsPolicyForm(), getDnsPolicyForm(config));
-  Object.assign(runtimePolicyForm, createRuntimePolicyForm(), getRuntimePolicyForm(config));
-  Object.assign(observatoryForm, createObservatoryForm(), getObservatoryForm(config));
+function syncStructuredFormsFromConfig(
+  config: JsonValue | null | undefined,
+  applied?: 'dns' | 'runtime' | 'observatory',
+) {
+  const previous = JSON.parse(loadedStructuredSnapshot.value) as unknown[];
+  const next = [
+    { ...createDnsPolicyForm(), ...getDnsPolicyForm(config) },
+    { ...createRuntimePolicyForm(), ...getRuntimePolicyForm(config) },
+    { ...createObservatoryForm(), ...getObservatoryForm(config) },
+  ];
+  const names = ['dns', 'runtime', 'observatory'];
+  [dnsPolicyForm, runtimePolicyForm, observatoryForm].forEach((form, index) => {
+    if (names[index] === applied || JSON.stringify(form) === JSON.stringify(previous[index])) {
+      Object.assign(form, next[index]);
+    }
+  });
+  loadedStructuredSnapshot.value = JSON.stringify(next);
 }
 
 async function refreshRuntime() {
@@ -1892,7 +1923,13 @@ async function refreshTemplateStatus() {
     const latest = await getXrayTemplateStatus({ notifyOnError: false });
     if (request !== templateRequest) return;
     templateStatus.value = latest;
-    if (!configChanged.value && latest.revision !== loadedRevision.value) await refreshConfig();
+    if (
+      !configChanged.value &&
+      !structuredEditing.value &&
+      latest.revision !== loadedRevision.value
+    ) {
+      await refreshConfig();
+    }
     return templateStatus.value?.state;
   } catch {
     if (request === templateRequest) templateStatus.value = null;
@@ -1941,7 +1978,7 @@ async function refreshConfig() {
     if (request !== templateRequest) return;
     templateStatus.value = payload.templateStatus ?? null;
     // A poll may have started before the user began editing.
-    if (configChanged.value) return;
+    if (configChanged.value || structuredEditing.value) return;
     loadedRevision.value = payload.templateStatus?.revision ?? '';
     const formatted = JSON.stringify(payload.xraySetting, null, 2);
     panelInboundTags.value = payload.inboundTags;
@@ -2263,76 +2300,48 @@ function moveRoutingRule(from: number, to: number) {
   });
 }
 
-function confirmDeleteOutbound(index: number) {
+function confirmTemplateDeletion(
+  title: string,
+  index: number,
+  remove: (config: JsonObject, index: number) => JsonObject,
+) {
+  const snapshot = configText.value;
   Modal.confirm({
-    title: 'Delete outbound?',
+    title,
     okButtonProps: { danger: true },
     onOk: () => {
+      if (snapshot !== configText.value) {
+        void message.warning(translate('xray.status.changedElsewhere', appStore.locale));
+        return;
+      }
       const current = requireParsedTemplateObject();
-      if (!current) return;
-      applyTemplateConfig(deleteOutboundAt(current, index));
+      if (current) applyTemplateConfig(remove(current, index));
     },
   });
+}
+
+function confirmDeleteOutbound(index: number) {
+  confirmTemplateDeletion('Delete outbound?', index, deleteOutboundAt);
 }
 
 function confirmDeleteRoutingRule(index: number) {
-  Modal.confirm({
-    title: 'Delete routing rule?',
-    okButtonProps: { danger: true },
-    onOk: () => {
-      const current = requireParsedTemplateObject();
-      if (!current) return;
-      applyTemplateConfig(deleteRoutingRuleAt(current, index));
-    },
-  });
+  confirmTemplateDeletion('Delete routing rule?', index, deleteRoutingRuleAt);
 }
 
 function confirmDeleteDnsServer(index: number) {
-  Modal.confirm({
-    title: 'Delete DNS server?',
-    okButtonProps: { danger: true },
-    onOk: () => {
-      const current = requireParsedTemplateObject();
-      if (!current) return;
-      applyTemplateConfig(deleteDnsServerAt(current, index));
-    },
-  });
+  confirmTemplateDeletion('Delete DNS server?', index, deleteDnsServerAt);
 }
 
 function confirmDeleteFakeDns(index: number) {
-  Modal.confirm({
-    title: 'Delete FakeDNS pool?',
-    okButtonProps: { danger: true },
-    onOk: () => {
-      const current = requireParsedTemplateObject();
-      if (!current) return;
-      applyTemplateConfig(deleteFakeDnsAt(current, index));
-    },
-  });
+  confirmTemplateDeletion('Delete FakeDNS pool?', index, deleteFakeDnsAt);
 }
 
 function confirmDeleteBalancer(index: number) {
-  Modal.confirm({
-    title: 'Delete balancer?',
-    okButtonProps: { danger: true },
-    onOk: () => {
-      const current = requireParsedTemplateObject();
-      if (!current) return;
-      applyTemplateConfig(deleteBalancerAt(current, index));
-    },
-  });
+  confirmTemplateDeletion('Delete balancer?', index, deleteBalancerAt);
 }
 
 function confirmDeleteReverse(index: number) {
-  Modal.confirm({
-    title: 'Delete reverse entry?',
-    okButtonProps: { danger: true },
-    onOk: () => {
-      const current = requireParsedTemplateObject();
-      if (!current) return;
-      applyTemplateConfig(deleteReverseAt(current, index));
-    },
-  });
+  confirmTemplateDeletion('Delete reverse entry?', index, deleteReverseAt);
 }
 
 function generateProtocolToolOutput() {
@@ -2461,7 +2470,7 @@ function applyDnsPolicyChanges() {
     return;
   }
   const next = applyDnsPolicyForm(current, dnsPolicyForm);
-  applyTemplateConfig(next);
+  applyTemplateConfig(next, 'dns');
   void message.success('DNS policy updated');
 }
 
@@ -2471,7 +2480,7 @@ function applyRuntimePolicyChanges() {
     return;
   }
   const next = applyRuntimePolicyForm(current, runtimePolicyForm);
-  applyTemplateConfig(next);
+  applyTemplateConfig(next, 'runtime');
   void message.success('Runtime policy updated');
 }
 
@@ -2480,9 +2489,13 @@ function applyObservatoryChanges() {
   if (!current) {
     return;
   }
-  const next = applyObservatoryForm(current, observatoryForm);
-  applyTemplateConfig(next);
-  void message.success('Observatory updated');
+  try {
+    const next = applyObservatoryForm(current, observatoryForm);
+    applyTemplateConfig(next, 'observatory');
+    void message.success('Observatory updated');
+  } catch (caught) {
+    void message.error(caught instanceof Error ? caught.message : 'Invalid observatory settings');
+  }
 }
 
 async function copyConfig() {
@@ -2601,6 +2614,11 @@ async function installSelectedVersion() {
 }
 
 function confirmSaveConfig() {
+  if (!loadedRevision.value) {
+    error.value = 'Reload the Xray configuration before saving.';
+    return;
+  }
+  const revision = loadedRevision.value;
   const draftText = configText.value;
   const testURL = outboundTestUrl.value;
   const parsed = parseJson(draftText);
@@ -2614,28 +2632,29 @@ function confirmSaveConfig() {
     content:
       'The template will be saved through the existing Xray endpoint and legacy-compatible template model.',
     okText: 'Save',
-    onOk: () => saveConfig(parsed, draftText, testURL),
+    onOk: () => saveConfig(parsed, draftText, testURL, revision),
   });
 }
 
-async function saveConfig(parsed: JsonValue, draftText: string, testURL: string) {
+async function saveConfig(parsed: JsonValue, draftText: string, testURL: string, revision: string) {
   savingConfig.value = true;
   ++templateRequest;
   error.value = '';
   const formatted = JSON.stringify(parsed, null, 2);
   try {
-    await updateXraySetting(
+    const saved = await updateXraySetting(
       {
         xraySetting: formatted,
         outboundTestUrl: testURL,
+        revision,
       },
       { notifyOnError: false },
     );
     if (configText.value === draftText) configText.value = formatted;
     originalConfigText.value = formatted;
     loadedOutboundTestUrl.value = testURL;
-    loadedRevision.value = '';
-    templateStatus.value = null;
+    loadedRevision.value = saved.revision;
+    templateStatus.value = saved;
     void message.success('Xray configuration saved');
   } catch (caught) {
     error.value = caught instanceof Error ? caught.message : 'Failed to save Xray settings';
@@ -2643,6 +2662,7 @@ async function saveConfig(parsed: JsonValue, draftText: string, testURL: string)
   } finally {
     savingConfig.value = false;
   }
+  if (!configChanged.value && !structuredEditing.value) await refreshConfig();
   if ((await refreshTemplateStatus()) === 'pending') confirmRestartAfterSave();
 }
 

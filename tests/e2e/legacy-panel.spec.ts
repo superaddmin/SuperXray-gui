@@ -240,6 +240,7 @@ type APIInboundSnapshot = {
   protocol?: string;
   remark?: string;
   settings?: string | Record<string, unknown>;
+  streamSettings?: string;
 };
 
 async function openNewUiInbounds(page: Page) {
@@ -494,8 +495,16 @@ test.describe("new Vue UI and API baseline", () => {
       await other.getByRole("button", { name: /\bRefresh$/ }).click();
       await expect(other.getByTestId("xray-template-state")).toContainText("changed while you were editing");
       await expect(other.getByLabel("Xray JSON template")).toHaveValue(otherDraft);
+      const conflict = other.waitForResponse((response) =>
+        response.url() === appUrl("panel/api/xray/update") && response.request().method() === "POST",
+      );
+      await other.locator("#xray-template-editor").getByRole("button", { name: "Save", exact: true }).click();
+      await other.getByRole("dialog").getByRole("button", { name: "Save", exact: true }).click();
+      expect(await (await conflict).json()).toMatchObject({ success: false, msg: expect.stringMatching(/changed/i) });
+      await expect(other.getByLabel("Xray JSON template")).toHaveValue(otherDraft);
       await other.reload();
       await expect(other.getByTestId("xray-template-state")).toContainText("Saved, pending application");
+      expect(JSON.parse(await other.getByLabel("Xray JSON template").inputValue()).log.loglevel).toBe(draft.log.loglevel);
       await postForm(page, "panel/api/server/restartXrayService", {});
       await other.getByRole("button", { name: /\bRefresh$/ }).click();
       await expect(other.getByTestId("xray-template-state")).toContainText("Applied");
@@ -572,6 +581,50 @@ test.describe("new Vue UI and API baseline", () => {
       "historical,tag", "dns-global", "dns-server", "panel-tag", "template-tag",
       "pasted-first", "pasted-second", "custom-tag", "click-to-save",
     ]);
+  });
+
+  test("concurrent inbound edits reject a stale tab and preserve counters and stream extensions", async ({ page, context }) => {
+    test.skip(process.env.SUPERXRAY_E2E_MUTATION !== "1", "Requires an isolated writable panel");
+    await login(page);
+    const remark = `e2e-revision-${Date.now()}`;
+    const added = await postForm(page, "panel/api/inbounds/add", {
+      up: 12, down: 34, total: 1000000, remark, enable: false,
+      listen: "127.0.0.1", port: 49000 + Math.floor(Math.random() * 1000),
+      protocol: "vless", settings: JSON.stringify({ clients: [], decryption: "none" }),
+      streamSettings: JSON.stringify({
+        network: "ws", security: "none", wsSettings: { path: "/a", headers: { "X-Test": "keep" } },
+      }),
+      sniffing: "{}",
+    });
+    const id: number = added.obj.id;
+    const other = await context.newPage();
+    try {
+      for (const [tab, suffix] of [[page, "-stale"], [other, "-latest"]] as const) {
+        await openNewUiInbounds(tab);
+        await newUiInboundRow(tab, remark).getByRole("button", { name: "Edit" }).click();
+        await fillFormItemInput(tab.getByRole("dialog", { name: "Edit Inbound" }), "Remark", remark + suffix);
+      }
+      const save = async (tab: Page) => {
+        const response = tab.waitForResponse((res) =>
+          res.url() === appUrl(`panel/api/inbounds/update/${id}`) && res.request().method() === "POST",
+        );
+        await tab.getByRole("dialog", { name: "Edit Inbound" }).getByRole("button", { name: "OK" }).click();
+        return response;
+      };
+      await expectJsonSuccess(await save(other));
+      const conflict = await save(page);
+      expect(conflict.status()).toBe(409);
+      expect(await conflict.json()).toMatchObject({ success: false });
+      const dialog = page.getByRole("dialog", { name: "Edit Inbound" });
+      await expect(dialog.locator(".ant-alert-warning")).toBeVisible();
+      await expect(dialog.locator(".ant-form-item").filter({ hasText: "Remark" }).locator("input").first()).toHaveValue(remark + "-stale");
+      const saved = await getAPIInbound(page, id);
+      expect(saved).toMatchObject({ up: 12, down: 34, remark: remark + "-latest" });
+      expect(JSON.parse(saved.streamSettings || "{}").wsSettings.headers["X-Test"]).toBe("keep");
+    } finally {
+      await other.close();
+      await postForm(page, `panel/api/inbounds/del/${id}`, {});
+    }
   });
 
   test("single inbound traffic reset uses the counter endpoint and preserves configuration", async ({ page }) => {
@@ -1246,6 +1299,17 @@ test.describe("new Vue UI and API baseline", () => {
       const wireguardId = wireguardInboundId;
 
       await openNewUiInbounds(page);
+      await newUiInboundRow(page, wireguardRemark).getByRole("button", { name: "Edit" }).click();
+      const wgDialog = page.getByRole("dialog", { name: "Edit Inbound" });
+      const wgSettings = wgDialog.locator(".json-section").filter({ has: page.getByText("Settings JSON", { exact: true }) }).locator("textarea");
+      const wgOriginal = (await getAPIInbound(page, wireguardId)).settings;
+      await wgSettings.fill("{");
+      await wgDialog.getByRole("button", { name: "OK" }).click();
+      await expect(wgDialog.locator(".ant-alert-warning")).toContainText("not valid JSON");
+      await expect(wgSettings).toHaveValue("{");
+      expect((await getAPIInbound(page, wireguardId)).settings).toEqual(wgOriginal);
+      await wgDialog.getByRole("button", { name: "Cancel" }).click();
+      await expect(wgDialog).not.toBeVisible();
       const inboundRow = newUiInboundRow(page, vlessOriginalRemark);
       await expect(inboundRow).toBeVisible({ timeout: 15_000 });
       await inboundRow.getByRole("button", { name: "Edit" }).click();

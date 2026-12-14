@@ -15,6 +15,7 @@ export interface XraySettingPayload {
 export interface XraySettingUpdateForm {
   xraySetting: string;
   outboundTestUrl: string;
+  revision: string;
 }
 
 export type XrayCommandResult = string;

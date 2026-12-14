@@ -515,6 +515,7 @@
       @ok="submitInbound"
     >
       <AForm class="responsive-modal-form" layout="vertical">
+        <AAlert v-if="error" class="mb-12" banner type="warning" :message="error" />
         <AAlert
           class="mb-12"
           message="Inbound setup guide"
@@ -533,6 +534,7 @@
                 v-model:value="inboundEditor.protocol"
                 :disabled="inboundModalMode === 'edit'"
                 :options="editableProtocolOptions"
+                @change="changeInboundProtocol"
               />
             </AFormItem>
             <AFormItem label="Remark">
@@ -1375,6 +1377,7 @@
         <span v-dialog-focus tabindex="-1">{{ clientModalTitle }}</span>
       </template>
       <AForm layout="vertical">
+        <AAlert v-if="error" class="mb-12" banner type="warning" :message="error" />
         <AFormItem label="Email">
           <AInput v-model:value="clientEditor.email" />
         </AFormItem>
@@ -1745,6 +1748,7 @@ import {
   resetAllInboundClientTraffics,
   resetInboundClientTraffic,
   resetInboundTraffic,
+  setInboundEnabled,
   updateInbound,
   updateInboundClient,
 } from '@/api/inbounds';
@@ -1795,8 +1799,10 @@ import {
   getInboundNetwork,
   getInboundSecurity,
   getShadowsocksMethod,
+  hasInboundShareLinks,
   isShadowsocks2022Method,
   isSingleUserShadowsocks2022,
+  mergeTlsCertificates,
   mergeXhttpSettings,
   normalizeFinalmaskForXray,
   normalizeInboundStreamCompatibility,
@@ -1811,6 +1817,7 @@ import {
   resolveXhttpHost,
   resolveXhttpExtraSettings,
   resolveHysteriaUdpHop,
+  runClientBatch,
   separateInboundClients,
   stringifyJson,
   type PanelDefaultTlsCertificate,
@@ -1849,6 +1856,7 @@ const appStore = useAppStore();
 
 interface InboundEditorState {
   id?: number;
+  revision?: string;
   protocol: XrayEditableInboundProtocol;
   remark: string;
   listen: string;
@@ -2146,6 +2154,7 @@ const inboundEditor = reactive<InboundEditorState>(createInboundEditor());
 const wireguardEditor = reactive<WireguardEditorState>(createWireguardEditor());
 const tunEditor = reactive<TunEditorState>(createTunEditor());
 const streamEditor = reactive<StreamEditorState>(createStreamEditor());
+let loadedStreamForm = '';
 const inboundClientEditor = reactive<ClientEditorState>(createClientEditor());
 const protectedInboundClients = ref<unknown[]>([]);
 const clientEditor = reactive<ClientEditorState>(createClientEditor());
@@ -2351,9 +2360,10 @@ const selectedClientRows = computed<ClientRow[]>(() => {
   }
   return buildClientRows(inbound);
 });
-const selectedBatchClientRows = computed(() =>
-  selectedClientRows.value.filter((row) => selectedClientRowKeys.value.includes(row.key)),
-);
+const selectedBatchClientRows = computed(() => {
+  const keys = new Set(selectedClientRowKeys.value);
+  return selectedClientRows.value.filter((row) => keys.has(row.key));
+});
 const copyClientSourceOptions = computed(() =>
   inbounds.value
     .filter(
@@ -2463,25 +2473,18 @@ const clientModalTitle = computed(() =>
   clientModalMode.value === 'create' ? 'Add Client' : 'Edit Client',
 );
 
-watch(
-  () => inboundEditor.protocol,
-  (protocol) => {
-    if (inboundModalMode.value === 'create') {
-      inboundEditor.settings = stringifyJson(defaultInboundSettings(protocol));
-      inboundEditor.settings = prepareInboundSettingsForEditing(
-        inboundEditor.settings,
-        defaultInboundSettings(protocol),
-      );
-      inboundEditor.streamSettings = stringifyJson(defaultStreamSettings(protocol));
-      Object.assign(inboundClientEditor, createClientEditor(protocol));
-      syncWireguardEditorFromSettings();
-      syncTunEditorFromSettings();
-      syncStreamEditorFromSettings();
-      syncInboundClientEditorFromSettings();
-      void applyPanelDefaultTlsCertificateToEditor();
-    }
-  },
-);
+function changeInboundProtocol() {
+  if (inboundModalMode.value !== 'create') return;
+  const protocol = inboundEditor.protocol;
+  inboundEditor.settings = prepareInboundSettingsForEditing('', defaultInboundSettings(protocol));
+  inboundEditor.streamSettings = stringifyJson(defaultStreamSettings(protocol));
+  Object.assign(inboundClientEditor, createClientEditor(protocol));
+  syncWireguardEditorFromSettings();
+  syncTunEditorFromSettings();
+  syncStreamEditorFromSettings();
+  syncInboundClientEditorFromSettings();
+  void applyPanelDefaultTlsCertificateToEditor();
+}
 
 watch(selectedClientRows, (rows) => {
   const keys = new Set(rows.map((row) => row.key));
@@ -2572,6 +2575,7 @@ async function refreshClientActivity() {
 }
 
 function openCreateInbound() {
+  error.value = '';
   inboundModalMode.value = 'create';
   Object.assign(inboundEditor, createInboundEditor());
   inboundEditor.settings = prepareInboundSettingsForEditing(
@@ -2588,6 +2592,7 @@ function openCreateInbound() {
 
 /** 打开 Gateway 本机代理出口模板，并预填固定回环监听地址与端口。 */
 function openGatewayProxyTemplate(template: GatewayProxyTemplate) {
+  error.value = '';
   const protocol: XrayEditableInboundProtocol = template === 'mixed' ? 'mixed' : 'http';
   Object.assign(
     inboundEditor,
@@ -2658,11 +2663,13 @@ async function submitImportInbound() {
 }
 
 function openEditInbound(record: Inbound | Record<string, unknown>) {
+  error.value = '';
   const inbound = asInbound(record);
   const parsedSettings = parseInboundSettings(inbound);
   inboundModalMode.value = 'edit';
   Object.assign(inboundEditor, {
     id: inbound.id,
+    revision: inbound.revision,
     protocol: isEditableProtocol(inbound.protocol) ? inbound.protocol : 'vless',
     remark: inbound.remark,
     listen: inbound.listen,
@@ -2686,7 +2693,7 @@ function openEditInbound(record: Inbound | Record<string, unknown>) {
 
 async function submitInbound() {
   if (inboundEditor.protocol === 'wireguard') {
-    applyWireguardEditorToSettings();
+    if (!applyWireguardEditorToSettings()) return;
   } else if (inboundEditor.protocol === 'tun') {
     if (!applyTunEditorToSettings()) {
       return;
@@ -2701,14 +2708,14 @@ async function submitInbound() {
     applyInboundClientEditorToSettings();
   }
   const normalizedSettings = normalizeJsonEditorText(inboundEditor.settings, 'Settings JSON');
+  if (!normalizedSettings) return;
   const streamSettings = normalizeJsonEditorText(
     inboundEditor.streamSettings,
     'Stream Settings JSON',
   );
+  if (!streamSettings) return;
   const sniffing = normalizeJsonEditorText(inboundEditor.sniffing, 'Sniffing JSON');
-  if (!normalizedSettings || !streamSettings || !sniffing) {
-    return;
-  }
+  if (!sniffing) return;
   const editorSettings = parseInboundSettingsText(normalizedSettings);
   if (inboundClientSectionVisible.value && Object.hasOwn(editorSettings, 'clients')) {
     error.value = 'Manage clients with the client form instead of Settings JSON';
@@ -2727,24 +2734,18 @@ async function submitInbound() {
     return;
   }
 
-  const existing = inboundEditor.id
-    ? inbounds.value.find((item) => item.id === inboundEditor.id)
-    : undefined;
   const payload: InboundForm = {
     id: inboundEditor.id,
-    up: existing?.up || 0,
-    down: existing?.down || 0,
+    revision: inboundEditor.revision,
     total: resolveTotalBytes(
       inboundEditor.originalTotalBytes,
       inboundEditor.totalGB,
       inboundEditor.totalGBEdited,
     ),
-    allTime: existing?.allTime || 0,
     remark: inboundEditor.remark.trim(),
     enable: inboundEditor.enable,
     expiryTime: inboundEditor.expiryTime || 0,
     trafficReset: inboundEditor.trafficReset.trim() || 'never',
-    lastTrafficResetTime: existing?.lastTrafficResetTime || 0,
     listen: inboundEditor.listen.trim(),
     port: inboundEditor.port,
     protocol: inboundEditor.protocol,
@@ -2791,7 +2792,7 @@ async function toggleInbound(record: Inbound | Record<string, unknown>, enabled:
   busyInboundId.value = inbound.id;
   error.value = '';
   try {
-    await updateInbound(inbound.id, { ...inbound, enable: enabled }, { notifyOnError: false });
+    await setInboundEnabled(inbound, enabled, { notifyOnError: false });
     void message.success(enabled ? 'Inbound enabled' : 'Inbound disabled');
     await refreshInbounds();
   } catch (caught) {
@@ -3080,6 +3081,7 @@ async function submitClient() {
   try {
     const payload = {
       id: inbound.id,
+      revision: inbound.revision,
       settings: stringifyJson({ clients: [client] }),
     };
     if (clientModalMode.value === 'edit') {
@@ -3134,6 +3136,7 @@ async function toggleClient(
       clientId,
       {
         id: inbound.id,
+        revision: inbound.revision,
         settings: stringifyJson({ clients: [client] }),
       },
       { notifyOnError: false },
@@ -3207,8 +3210,12 @@ async function saveWireguardPeer(
     subId: client.subId || randomToken(16),
   };
   const index = peers.findIndex((peer) => getClientPrimaryId('wireguard', peer) === primaryId);
-  if (mode === 'edit' && index >= 0) {
-    peers[index] = nextClient;
+  if (mode === 'edit') {
+    if (index < 0) {
+      error.value = 'WireGuard peer no longer exists';
+      return false;
+    }
+    peers[index] = { ...peers[index], ...nextClient };
   } else {
     peers.push(nextClient);
   }
@@ -3239,17 +3246,17 @@ function confirmDeleteSelectedClients(inbound: Inbound | null) {
     error.value = 'At least one client must remain';
     return;
   }
+  const rows = [...selectedBatchClientRows.value];
   AModal.confirm({
-    title: `Delete ${selectedBatchClientRows.value.length} selected clients?`,
+    title: `Delete ${rows.length} selected clients?`,
     content: 'This uses the existing Xray inbound update/client delete endpoints.',
     okButtonProps: { danger: true },
     okText: 'Delete Selected',
-    onOk: () => runDeleteSelectedClients(inbound),
+    onOk: () => runDeleteSelectedClients(inbound, rows),
   });
 }
 
-async function runDeleteSelectedClients(inbound: Inbound) {
-  const rows = [...selectedBatchClientRows.value];
+async function runDeleteSelectedClients(inbound: Inbound, rows: ClientRow[]) {
   if (inbound.protocol === 'wireguard') {
     const settings = parseInboundSettings(inbound);
     const selectedIds = new Set(rows.map((row) => getClientPrimaryId('wireguard', row)));
@@ -3262,25 +3269,38 @@ async function runDeleteSelectedClients(inbound: Inbound) {
       return;
     }
     settings.peers = nextPeers;
-    selectedClientRowKeys.value = [];
-    await saveInboundSettings(inbound, settings, 'Selected WireGuard peers deleted');
+    if (await saveInboundSettings(inbound, settings, 'Selected WireGuard peers deleted')) {
+      selectedClientRowKeys.value = [];
+    }
     return;
   }
 
+  await applyClientBatch(inbound, rows, 'Selected clients deleted', async (row) => {
+    const clientId = getClientPrimaryId(inbound.protocol, row);
+    if (!clientId) throw new Error('Client ID is missing');
+    await deleteInboundClient(inbound.id, clientId, { notifyOnError: false });
+  });
+}
+
+async function applyClientBatch(
+  inbound: Inbound,
+  rows: ClientRow[],
+  successText: string,
+  action: (row: ClientRow) => Promise<void>,
+) {
   busyClient.value = true;
   error.value = '';
   try {
-    for (const row of rows) {
-      const clientId = getClientPrimaryId(inbound.protocol, row);
-      if (clientId) {
-        await deleteInboundClient(inbound.id, clientId, { notifyOnError: false });
-      }
-    }
-    selectedClientRowKeys.value = [];
-    void message.success('Selected clients deleted');
+    const { failedKeys, firstError } = await runClientBatch(rows, action);
+    if (selectedInbound.value?.id === inbound.id) selectedClientRowKeys.value = failedKeys;
     await refreshInbounds();
-  } catch (caught) {
-    error.value = caught instanceof Error ? caught.message : 'Failed to delete selected clients';
+    if (failedKeys.length) {
+      error.value = [`${failedKeys.length}/${rows.length} failed. ${firstError}`, error.value]
+        .filter(Boolean)
+        .join(' ');
+    } else {
+      void message.success(successText);
+    }
   } finally {
     busyClient.value = false;
   }
@@ -3349,32 +3369,16 @@ function confirmResetSelectedClients(inbound: Inbound | null) {
   if (!inbound || resettableSelectedClientRows.value.length === 0) {
     return;
   }
-  AModal.confirm({
-    title: `Reset traffic for ${resettableSelectedClientRows.value.length} selected clients?`,
-    okText: 'Reset Selected',
-    onOk: () => runResetSelectedClients(inbound),
-  });
-}
-
-async function runResetSelectedClients(inbound: Inbound) {
   const rows = [...resettableSelectedClientRows.value];
-  busyClient.value = true;
-  error.value = '';
-  try {
-    for (const row of rows) {
-      if (row.email) {
+  AModal.confirm({
+    title: `Reset traffic for ${rows.length} selected clients?`,
+    okText: 'Reset Selected',
+    onOk: () =>
+      applyClientBatch(inbound, rows, 'Selected client traffic reset', async (row) => {
+        if (!row.email) throw new Error('Client email is missing');
         await resetInboundClientTraffic(inbound.id, row.email, { notifyOnError: false });
-      }
-    }
-    selectedClientRowKeys.value = [];
-    void message.success('Selected client traffic reset');
-    await refreshInbounds();
-  } catch (caught) {
-    error.value =
-      caught instanceof Error ? caught.message : 'Failed to reset selected client traffic';
-  } finally {
-    busyClient.value = false;
-  }
+      }),
+  });
 }
 
 function confirmResetAllClients(inbound: Inbound) {
@@ -3637,12 +3641,15 @@ async function submitCopyClients() {
     const addedCount = Array.isArray(result.added)
       ? result.added.length
       : copySelectedSourceRows.value.length;
-    if (Array.isArray(result.errors) && result.errors.length > 0) {
-      error.value = result.errors.join('; ');
-    }
-    void message.success(`${addedCount} clients copied`);
     copyClientsModalOpen.value = false;
     await refreshInbounds();
+    if (Array.isArray(result.errors) && result.errors.length > 0) {
+      error.value = [`${addedCount} clients copied`, ...result.errors, error.value]
+        .filter(Boolean)
+        .join('; ');
+    } else {
+      void message.success(`${addedCount} clients copied`);
+    }
   } catch (caught) {
     error.value = caught instanceof Error ? caught.message : 'Failed to copy clients';
   } finally {
@@ -3961,16 +3968,20 @@ function applyTunEditorToSettings(): boolean {
   return true;
 }
 
-function applyWireguardEditorToSettings() {
-  const settings = normalizeWireguardSettings(parseInboundSettingsText(inboundEditor.settings));
+function applyWireguardEditorToSettings(): boolean {
+  const text = normalizeJsonEditorText(inboundEditor.settings, 'Settings JSON');
+  if (!text) return false;
+  const settings = parseInboundSettingsText(text);
   settings.mtu = Math.max(0, Number(wireguardEditor.mtu || 0));
   settings.secretKey = wireguardEditor.secretKey.trim();
   settings.pubKey = wireguardEditor.pubKey.trim();
   settings.noKernelTun = wireguardEditor.noKernelTun;
   if (!Array.isArray(settings.peers) || settings.peers.length === 0) {
-    settings.peers = [generateWireguardPeer(0)];
+    error.value = 'WireGuard requires at least one peer';
+    return false;
   }
   inboundEditor.settings = stringifyJson(settings);
+  return true;
 }
 
 function syncInboundClientEditorFromSettings() {
@@ -4048,14 +4059,16 @@ function syncStreamEditorFromSettings() {
     kcpMaxSendingWindow: Number(kcpSettings.maxSendingWindow || 2_097_152),
     wsAcceptProxyProtocol: Boolean(wsSettings.acceptProxyProtocol),
     wsPath: stringField(wsSettings.path) || '/',
-    wsHost: stringField(wsSettings.host),
+    wsHost: stringField(wsSettings.host) || stringField(objectField(wsSettings.headers).Host),
     wsHeartbeatPeriod: Number(wsSettings.heartbeatPeriod || 0),
     grpcServiceName: stringField(grpcSettings.serviceName),
     grpcAuthority: stringField(grpcSettings.authority),
     grpcMultiMode: Boolean(grpcSettings.multiMode),
     httpupgradeAcceptProxyProtocol: Boolean(httpupgradeSettings.acceptProxyProtocol),
     httpupgradePath: stringField(httpupgradeSettings.path) || '/',
-    httpupgradeHost: stringField(httpupgradeSettings.host),
+    httpupgradeHost:
+      stringField(httpupgradeSettings.host) ||
+      stringField(objectField(httpupgradeSettings.headers).Host),
     xhttpPath: stringField(xhttpSettings.path) || '/',
     xhttpHost: resolveXhttpHost(xhttpSettings),
     xhttpMode: stringField(xhttpSettings.mode) || 'auto',
@@ -4165,10 +4178,24 @@ function syncStreamEditorFromSettings() {
     streamEditor.security = 'tls';
     streamEditor.tlsAlpn = streamEditor.tlsAlpn || 'h3';
   }
+  loadedStreamForm = JSON.stringify(streamEditor);
+}
+
+function mergeHostHeader(settings: unknown, host: string) {
+  const headers = { ...objectField(objectField(settings).headers) };
+  if (host) headers.Host = host;
+  else delete headers.Host;
+  return headers;
 }
 
 function applyStreamEditorToSettings(): boolean {
-  const stream = parseInboundStreamSettingsText(inboundEditor.streamSettings);
+  const text = normalizeJsonEditorText(inboundEditor.streamSettings, 'Stream Settings JSON');
+  if (!text) return false;
+  if (inboundModalMode.value === 'edit' && loadedStreamForm === JSON.stringify(streamEditor)) {
+    return true;
+  }
+  const stream = parseInboundStreamSettingsText(text);
+  const previous = { ...stream };
   const network = isHysteriaProtocol(inboundEditor.protocol) ? 'hysteria' : streamEditor.network;
   const security = isHysteriaProtocol(inboundEditor.protocol) ? 'tls' : streamEditor.security;
   const existingTlsSettings = objectField(stream.tlsSettings);
@@ -4218,14 +4245,17 @@ function applyStreamEditorToSettings(): boolean {
 
   if (network === 'tcp') {
     stream.tcpSettings = {
+      ...objectField(previous.tcpSettings),
       acceptProxyProtocol: streamEditor.tcpAcceptProxyProtocol,
       header: {
+        ...objectField(objectField(previous.tcpSettings).header),
         type: streamEditor.tcpHeaderType || 'none',
       },
     };
   }
   if (network === 'kcp') {
     stream.kcpSettings = {
+      ...objectField(previous.kcpSettings),
       mtu: Math.max(1, Number(streamEditor.kcpMtu || 1350)),
       tti: Math.max(1, Number(streamEditor.kcpTti || 20)),
       uplinkCapacity: Math.max(0, Number(streamEditor.kcpUplinkCapacity || 0)),
@@ -4236,15 +4266,17 @@ function applyStreamEditorToSettings(): boolean {
   }
   if (network === 'ws') {
     stream.wsSettings = {
+      ...objectField(previous.wsSettings),
       acceptProxyProtocol: streamEditor.wsAcceptProxyProtocol,
       path: streamEditor.wsPath || '/',
       host: streamEditor.wsHost,
-      headers: streamEditor.wsHost ? { Host: streamEditor.wsHost } : {},
+      headers: mergeHostHeader(previous.wsSettings, streamEditor.wsHost),
       heartbeatPeriod: Math.max(0, Number(streamEditor.wsHeartbeatPeriod || 0)),
     };
   }
   if (network === 'grpc') {
     stream.grpcSettings = {
+      ...objectField(previous.grpcSettings),
       serviceName: streamEditor.grpcServiceName,
       authority: streamEditor.grpcAuthority,
       multiMode: streamEditor.grpcMultiMode,
@@ -4252,10 +4284,11 @@ function applyStreamEditorToSettings(): boolean {
   }
   if (network === 'httpupgrade') {
     stream.httpupgradeSettings = {
+      ...objectField(previous.httpupgradeSettings),
       acceptProxyProtocol: streamEditor.httpupgradeAcceptProxyProtocol,
       path: streamEditor.httpupgradePath || '/',
       host: streamEditor.httpupgradeHost,
-      headers: streamEditor.httpupgradeHost ? { Host: streamEditor.httpupgradeHost } : {},
+      headers: mergeHostHeader(previous.httpupgradeSettings, streamEditor.httpupgradeHost),
     };
   }
   if (network === 'xhttp') {
@@ -4268,6 +4301,7 @@ function applyStreamEditorToSettings(): boolean {
   }
   if (network === 'hysteria') {
     stream.hysteriaSettings = {
+      ...objectField(previous.hysteriaSettings),
       protocol: 'hysteria',
       version: 2,
       auth: streamEditor.hysteriaAuth,
@@ -4303,6 +4337,7 @@ function applyStreamEditorToSettings(): boolean {
     streamEditor.realityMldsa65Seed = reality.mldsa65Seed;
     streamEditor.realityMldsa65Verify = reality.mldsa65Verify;
     stream.realitySettings = {
+      ...objectField(previous.realitySettings),
       show: streamEditor.realityShow,
       xver: Math.max(0, Number(streamEditor.realityXver || 0)),
       target: reality.target,
@@ -4314,6 +4349,7 @@ function applyStreamEditorToSettings(): boolean {
       shortIds: reality.shortIds,
       mldsa65Seed: reality.mldsa65Seed,
       settings: {
+        ...objectField(objectField(previous.realitySettings).settings),
         publicKey: reality.publicKey,
         fingerprint: streamEditor.tlsFingerprint || 'chrome',
         serverName: reality.serverNames[0] || '',
@@ -4324,7 +4360,7 @@ function applyStreamEditorToSettings(): boolean {
   }
 
   if (streamEditor.sockoptEnabled) {
-    stream.sockopt = buildSockoptSettings();
+    stream.sockopt = { ...objectField(previous.sockopt), ...buildSockoptSettings() };
   }
 
   const normalizedStream = normalizeFinalmaskForXray(stream);
@@ -4334,6 +4370,7 @@ function applyStreamEditorToSettings(): boolean {
     return false;
   }
   inboundEditor.streamSettings = stringifyJson(normalizedStream);
+  loadedStreamForm = JSON.stringify(streamEditor);
   return true;
 }
 
@@ -4400,28 +4437,16 @@ function buildTlsSettings(existingTlsSettings: Record<string, unknown>): Record<
   const inlineKey = streamEditor.tlsPrivateKey.trim();
   const nextCertificates =
     inlineCertificate || inlineKey
-      ? [
-          {
-            certificate: splitPemLines(inlineCertificate),
-            key: splitPemLines(inlineKey),
-            oneTimeLoading: false,
-            usage: 'encipherment',
-            buildChain: false,
-          },
-        ]
+      ? mergeTlsCertificates(certificates, {
+          certificate: splitPemLines(inlineCertificate),
+          key: splitPemLines(inlineKey),
+        })
       : certificateFile || keyFile
-        ? [
-            {
-              certificateFile,
-              keyFile,
-              oneTimeLoading: false,
-              usage: 'encipherment',
-              buildChain: false,
-            },
-          ]
+        ? mergeTlsCertificates(certificates, { certificateFile, keyFile })
         : certificates;
 
   return {
+    ...existingTlsSettings,
     serverName: streamEditor.tlsServerName,
     minVersion: streamEditor.tlsMinVersion || '1.2',
     maxVersion: streamEditor.tlsMaxVersion || '1.3',
@@ -4434,6 +4459,7 @@ function buildTlsSettings(existingTlsSettings: Record<string, unknown>): Record<
     echServerKeys: streamEditor.tlsEchServerKeys,
     echForceQuery: stringField(existingTlsSettings.echForceQuery) || 'none',
     settings: {
+      ...objectField(existingTlsSettings.settings),
       fingerprint:
         streamEditor.tlsFingerprint || defaultTlsFingerprintForProtocol(inboundEditor.protocol),
       echConfigList: streamEditor.tlsEchConfigList,
@@ -4504,6 +4530,8 @@ function createInboundEditor(
   overrides: Partial<Omit<InboundEditorState, 'protocol'>> = {},
 ): InboundEditorState {
   return {
+    id: undefined,
+    revision: undefined,
     protocol,
     remark: '',
     listen: '',
@@ -4727,7 +4755,7 @@ function inboundClientCount(record: Inbound | Record<string, unknown>): number {
 }
 
 function inboundShareExportDisabled(record: Inbound | Record<string, unknown>): boolean {
-  return buildInboundShareLinks(asInbound(record)).length === 0;
+  return !hasInboundShareLinks(asInbound(record));
 }
 
 function formatTraffic(up: number, down: number, total: number): string {
@@ -5011,8 +5039,9 @@ function asClientRow(record: ClientRow | Record<string, unknown>): ClientRow {
 }
 
 function buildClientRows(inbound: Inbound): ClientRow[] {
+  const statsByEmail = new Map(inbound.clientStats?.map((item) => [item.email, item]));
   return getInboundClients(inbound).map((client, index) => {
-    const traffic = inbound.clientStats?.find((stats) => stats.email === client.email);
+    const traffic = statsByEmail.get(client.email);
     const primaryId = getClientPrimaryId(inbound.protocol, client);
     return {
       ...client,
@@ -5171,15 +5200,11 @@ function resetBulkClientForm() {
 function buildClonedInboundForm(inbound: Inbound): InboundForm {
   const protocol = isEditableProtocol(inbound.protocol) ? inbound.protocol : null;
   return {
-    up: 0,
-    down: 0,
     total: inbound.total,
-    allTime: 0,
     remark: `${inbound.remark || inbound.tag || `Inbound ${inbound.id}`} - Cloned`,
     enable: inbound.enable,
     expiryTime: inbound.expiryTime,
     trafficReset: inbound.trafficReset,
-    lastTrafficResetTime: inbound.lastTrafficResetTime,
     listen: '',
     port: randomPort(),
     protocol: inbound.protocol,

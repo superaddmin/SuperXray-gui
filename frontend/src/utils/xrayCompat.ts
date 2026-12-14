@@ -259,6 +259,7 @@ export function upsertOutbound(
   const template = cloneObject(config);
   const outbounds = asObjectArray(template.outbounds);
   const outbound: JsonObject = {
+    ...(index === null ? {} : outbounds[index]),
     tag: form.tag.trim(),
     protocol: form.protocol.trim(),
   };
@@ -309,7 +310,13 @@ export function upsertResidentialIpOutbound(
 ): JsonObject {
   const template = cloneObject(config);
   const outbounds = asObjectArray(template.outbounds);
+  const previous = index === null ? undefined : outbounds[index];
+  const settings = asObject(previous?.settings);
+  const servers = arrayValue(settings.servers);
+  const first = asObject(servers[0]);
+  const users = arrayValue(first.users);
   const server: JsonObject = {
+    ...first,
     address: form.server.trim(),
     port: Math.trunc(form.port || 0),
   };
@@ -318,17 +325,25 @@ export function upsertResidentialIpOutbound(
   if (username || password) {
     server.users = [
       {
+        ...asObject(users[0]),
         user: username,
         pass: password,
       },
+      ...users.slice(1),
     ];
+  } else if (users.length > 1) {
+    server.users = users.slice(1);
+  } else {
+    delete server.users;
   }
 
   const outbound: JsonObject = {
+    ...previous,
     tag: form.tag.trim(),
     protocol: 'socks',
     settings: {
-      servers: [server],
+      ...settings,
+      servers: [server, ...servers.slice(1)],
     },
   };
 
@@ -561,12 +576,15 @@ export function upsertDnsServer(
     typeof server === 'string' ? server : asObject(server),
   );
   const server: JsonObject = {
+    ...(index === null ? {} : asObject(servers[index])),
     address: form.address.trim(),
   };
   setArrayField(server, 'domains', form.domainsText);
   setArrayField(server, 'expectIPs', form.expectIPsText);
   if (form.skipFallback) {
     server.skipFallback = true;
+  } else {
+    delete server.skipFallback;
   }
   setStringField(server, 'clientIP', form.clientIP);
   setStringField(server, 'queryStrategy', form.queryStrategy);
@@ -667,6 +685,7 @@ export function upsertFakeDns(
   const template = cloneObject(config);
   const items = arrayValue(template.fakedns).map((item) => asObject(item));
   const fakeDns: JsonObject = {
+    ...(index === null ? {} : items[index]),
     ipPool: form.ipPool.trim(),
     poolSize: Math.max(0, Math.trunc(form.poolSize || 0)),
   };
@@ -699,14 +718,15 @@ export function upsertBalancer(
     index === null || index < 0 || index >= balancers.length ? null : balancers[index];
   const oldTag = existing ? stringValue(existing.tag) : '';
   const balancer: JsonObject = {
+    ...existing,
     tag: form.tag.trim(),
     selector: splitList(form.selectorText),
   };
   setStringField(balancer, 'fallbackTag', form.fallbackTag);
-  if (form.strategy.trim() && form.strategy.trim() !== 'random') {
-    balancer.strategy = {
-      type: form.strategy.trim(),
-    };
+  const strategy = form.strategy.trim() || 'random';
+  if (strategy !== (stringValue(asObject(existing?.strategy).type) || 'random')) {
+    if (strategy === 'random') delete balancer.strategy;
+    else balancer.strategy = { type: strategy };
   }
 
   if (index === null || index < 0 || index >= balancers.length) {
@@ -1196,7 +1216,10 @@ function parseJsonObject(text: string): JsonObject | null {
     return null;
   }
   const parsed = JSON.parse(trimmed) as JsonValue;
-  return asObject(parsed);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Expected a JSON object.');
+  }
+  return parsed;
 }
 
 function splitList(text: string): string[] {
@@ -1241,6 +1264,8 @@ function setScalarField(target: JsonObject, key: string, value: string) {
 function setObjectField(target: JsonObject, key: string, value: JsonObject | null) {
   if (value && Object.keys(value).length > 0) {
     target[key] = value;
+  } else {
+    delete target[key];
   }
 }
 

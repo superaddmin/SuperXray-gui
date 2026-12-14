@@ -23,12 +23,13 @@ export function getXrayTemplateStatus(options?: ApiRequestOptions): Promise<Xray
 export function updateXraySetting(
   data: XraySettingUpdateForm,
   options?: ApiRequestOptions,
-): Promise<void> {
-  return postForm<void>(
+): Promise<XrayTemplateStatus> {
+  return postForm<XrayTemplateStatus>(
     legacyEndpoints.xray.update,
     {
       xraySetting: data.xraySetting,
       outboundTestUrl: data.outboundTestUrl,
+      revision: data.revision,
     },
     options,
   );
