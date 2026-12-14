@@ -12,7 +12,7 @@ This repository keeps project facts in shared source-of-truth files. Read those 
 Current anchors:
 
 - Module: `github.com/superaddmin/SuperXray-gui/v2`.
-- Go: `1.27.4` from `go.mod`.
+- Go: `1.27.5` from `go.mod`.
 - For the bundled Xray version, see the download in [DockerInit.sh](DockerInit.sh) and the [Linux release workflow](.github/workflows/release.yml). The Go API types follow the revision pinned in [go.mod](go.mod).
 - See the [upstream sync policy](docs/upstream-sync-policy.md) for integration decisions and the [documentation index](docs/README.md) for dated upstream assessments.
 - Vue source: `frontend/src`; scripts and versions: `frontend/package.json`.

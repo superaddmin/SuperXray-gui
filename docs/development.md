@@ -36,7 +36,7 @@
 `go.mod` 声明：
 
 ```text
-go 1.27.4
+go 1.27.5
 ```
 
 本地构建需要 CGO 和当前目标平台的 C 编译器，因为项目使用 SQLite。Windows 可使用已配置的 MinGW GCC；Linux 使用 GCC。Go module 缓存属于工具链目录，不随项目清理。

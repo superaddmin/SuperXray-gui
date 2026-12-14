@@ -6,7 +6,7 @@ Thank you for contributing to SuperXray. Keep changes focused, follow the neares
 
 Requirements:
 
-- Go `1.27.4` and a C toolchain for CGO/SQLite builds.
+- Go `1.27.5` and a C toolchain for CGO/SQLite builds.
 - Node.js 22.12 or newer and npm. The root and `frontend/` have separate lockfiles.
 
 ```powershell

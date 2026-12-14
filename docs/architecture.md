@@ -20,7 +20,7 @@ SuperXray-gui 是一个以 Xray-core 为主运行核心的 Web 控制面板。�
 | 当前版本 | `3.8.1`，由 `config/version` 提供 |
 | 默认面板路径 | `/super/`，由 `web/service/setting.go` 提供；下文面板 API/页面路径均相对于配置的 `webBasePath` |
 | Go module | `github.com/superaddmin/SuperXray-gui/v2` |
-| Go 版本 | `1.27.4`，见 `go.mod` |
+| Go 版本 | `1.27.5`，见 `go.mod` |
 | 数据库 | SQLite + GORM |
 | 主运行核心 | legacy XrayService + `database/model.Inbound` |
 | 新 UI | Vue 3 / Vite / TypeScript / Pinia / Ant Design Vue 4 |

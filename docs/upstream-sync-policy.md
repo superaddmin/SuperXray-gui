@@ -3,7 +3,7 @@
 > 本轮增量核对日期：2026-11-15；历史上游雷达快照日期：2026-08-11
 > 上游仓库：`MHSanaei/3x-ui`、`alireza0/x-ui`
 > 2026-11-15 固定审查目标：`MHSanaei/3x-ui v3.11.0` = `c621ba9014a6aa21fd7c9ecf45655e44e24ebf13`；`alireza0/x-ui v1.15.0` = `807e7e24362021908ec9e10a4400caa8142214fb`。前次审查基线分别为 `v3.10.2` = `608ef4e4010bf83e2e78328e08f77efc051ad4d7` 和 `v1.11.4` = `73b050c95e3fb25128baedc8668d72a45a7b5b6f`。目标之后的 main 提交未纳入本轮，固定目标不表示所有上游功能均已采用。
-> 该次审查时项目版本：`3.7.3`；Go：`1.27.4`；运行核心：Xray `v26.10.21`（API 类型依赖仍为 `v26.10.10` 基线，本轮补充 `v26.10.21` 兼容规则）
+> 该次审查时项目版本：`3.7.3`；Go：`1.27.5`；运行核心：Xray `v26.10.21`（API 类型依赖仍为 `v26.10.10` 基线，本轮补充 `v26.10.21` 兼容规则）
 
 之后的 Xray 运行时升级与上游主线取舍见 [2026-11-21 同步记录](upstream-sync-assessment-2026-11-21.md)。仓库实际打包版本见 [DockerInit.sh](../DockerInit.sh) 和 [Release 工作流](../.github/workflows/release.yml)。
 
@@ -17,7 +17,7 @@
 
 | 范围 | v3.7.3 审查时的处理 |
 |---|---|
-| 依赖与运行核心 | 当时分发 Xray v26.10.21；Go 1.27.4 和 Xray API 类型依赖（v26.10.10 基线）见当时的 `go.mod/go.sum`；Vue 依赖按本地工具链更新，不复制上游 React lock |
+| 依赖与运行核心 | 当时分发 Xray v26.10.21；Go 1.27.5 和 Xray API 类型依赖（v26.10.10 基线）见当时的 `go.mod/go.sum`；Vue 依赖按本地工具链更新，不复制上游 React lock |
 | 协议与旧配置 | `util/xraycompat` 归一 XHTTP sessionID、Reality dest、sockopt、UDP Hop、xDNS、DNS outbound、WireGuard/freedom 策略及 TLS pin；未知字段保留，冲突或废弃字段需明确报错，不能静默丢弃 |
 | 配置和核心替换 | 完整候选配置预检、原子配置写入、归档 SHA-256 校验、候选核心/资产验证及失败恢复；不改变 legacy Xray 生命周期所有权 |
 | 数据库 | SQLite schema/seed/历史配置转换共用事务；导入独立候选库、完整配置预检、维护租约与失败恢复；保留 JSON 客户端模型 |
