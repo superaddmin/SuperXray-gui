@@ -140,7 +140,7 @@ bash <(curl -Ls https://raw.githubusercontent.com/superaddmin/SuperXray-gui/main
 
 **脚本会安装的基础依赖**：`cron` / `cronie` / `dcron`、`curl`、`tar`、`tzdata`、`socat`、`ca-certificates`、`openssl`。不同发行版的包名略有差异，详见 [部署指南](docs/deployment.md)。
 
-升级已有实例时，安装器分别检查账号、已存路径和证书，按已有配置决定是否生成新值。[安装分支与端口选择](docs/deployment.md#42-安装过程中的关键选择)
+**升级已有 systemd 实例**请按[在役升级手册](docs/systemd-upgrade.md)执行。先验证外部监控和独立回滚定时器，再提交本地 systemd 作业。外部业务验收通过后才能解除回滚保护。
 
 **安装后管理命令**：
 
@@ -151,7 +151,6 @@ x-ui stop         # 停止服务
 x-ui restart      # 重启服务
 x-ui restart-xray # 仅重启 Xray
 x-ui status       # 查看状态
-x-ui update       # 更新面板
 x-ui update-all-geofiles  # 更新 GeoIP/GeoSite 数据
 ```
 

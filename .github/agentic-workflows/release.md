@@ -108,6 +108,10 @@ linux/arm64
 
 可使用 GitHub API 或 GHCR Registry API 查询结果；本机没有 Docker CLI 时，不要把缺少 Docker 当作发布失败。
 
+## 发布后升级在役节点
+
+只有任务包含服务器升级时才进入此阶段。核对正式版资产和 SHA256SUMS 后，执行[服务器部署技能](../../.codex/skills/superxray-server-deployment/SKILL.md)与[在役实例升级手册](../../docs/systemd-upgrade.md)。停服前核实外部监控、独立回滚定时器和服务器本地 systemd 作业。SSH 断开后按原编号查询，外部验收通过后才确认并解除保护。分别报告发布状态、实际运行版本、业务中断时长和回滚结果。
+
 ## 失败处理
 
 ### tag 已推送但二进制 Release 未生成

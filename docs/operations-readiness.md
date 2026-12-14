@@ -15,17 +15,31 @@
 
 对运行旧版本的节点先确认功能和路径；404、被反代重定向到登录页或证书错误均会使业务探测失败。Prometheus 自身停机需要上级监控发现。
 
+## 升级期间的外部验收
+
+按[在役实例升级手册](systemd-upgrade.md)从停服前持续观察到回滚期限之后。监控机、告警通道与用户访问路径要独立于升级 SSH 会话和目标节点上的代理。每个节点单独确认，记录变更编号、目标版本、切换前最后成功、首次失败、服务启动、首次业务恢复和验收时间。缺少样本时明确标记未知。
+
+1. 先取得升级前基线。旧版本若无依赖接口，预先记录其可用的 HTTPS 登录页、订阅和真实出口，回滚后用同一组检查验收。新版本应按其接口契约验证。
+2. 切换期间保留常规采集，并在独立监控机缩短主动检查间隔。例如每 5 秒一次、单次超时 5 秒，要求切换后至少连续 3 次成功。分钟级告警可能晚于回滚期限，禁止等待通知才判断失败。
+3. 对依赖接口执行验证 TLS 的 GET，禁止跟随重定向。要求 HTTP 200、`data.status=ready` 和 `data.database=ready`。需要对外服务的节点还须 `data.xray=running`、`data.subscription=listening`。仅当变更前明确预期停用时接受 `stopped_by_admin` 或 `disabled`。经负载均衡访问时确认采样命中目标节点。
+4. 对照基线检查面板、订阅 GET 正文、诊断节点数和实际客户端出口。需要 UDP 时做真实 UDP 请求。版本错误、数据回退、探针不符或任一关键链路失败时立即触发恢复。采集缺失、SSH 失联且未取得有效验收时，保留独立定时器，到期自动回滚。
+5. 将本次新鲜验收结果通过受信通道提交到目标机。确认作业核验通过后才解除定时器。到原触发时间后再次查看就绪、重启次数、日志及计量。外部结果与本机记录分别留证。
+
 ## 有期限的维护窗口
 
-运维人员在停机前记录变更单、节点编号、计划恢复时间。下面在监控机 Bash 中为 `node-01` 创建 15 分钟的业务告警静默；采集缺失告警继续工作。服务提前恢复并完成验收时结束静默。到期仍失败时，以 Alertmanager 的分组与通知间隔向既有接收器报告。
+运维人员在停机前记录变更单、节点编号、计划恢复时间。下面在监控机 Bash 中演示单节点业务告警静默，时长按批准的窗口调整，不得越过必须升级告警的恢复期限。采集、主动检查、采集缺失和回滚失败告警全程保留。提前完成验收或发现异常时结束静默。静默不会确认升级或取消回滚。
 
 ```bash
 am_url=http://127.0.0.1:9093
-silence_id=$(amtool --alertmanager.url="$am_url" silence add --duration=15m \
+silence_id=$(amtool --alertmanager.url="$am_url" silence add --duration=2m \
   --author=oncall --comment='approved maintenance window' \
   alertname=SuperXrayReadinessFailed node=node-01)
 amtool --alertmanager.url="$am_url" silence query alertname=SuperXrayReadinessFailed node=node-01
-# Run after the node has passed its post-change checks.
+```
+
+验收完成或需要升级告警时，在监控机上单独执行解除命令。
+
+```bash
 amtool --alertmanager.url="$am_url" silence expire "$silence_id"
 ```
 

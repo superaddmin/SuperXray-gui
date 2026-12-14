@@ -1,4 +1,4 @@
 interface:
   display_name: "SuperXray 服务器部署"
-  short_description: "部署并验证服务器，生成期限订阅与通用 SOCKS5 交付信息"
-  default_prompt: "Use $superxray-server-deployment to deploy SuperXray, verify runtime evidence, and produce redacted three-month/six-month Clash-Mihomo and generic SOCKS5 delivery details."
+  short_description: "用本地 systemd 作业、独立回滚定时器和外部监控升级并验收服务器"
+  default_prompt: "使用 $superxray-server-deployment 区分新装和在役升级。升级前验证外部基线、本地 systemd 作业与独立回滚定时器，外部验收通过后再解除保护。按实际变更输出脱敏记录。"

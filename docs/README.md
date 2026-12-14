@@ -13,6 +13,7 @@
 | [版本化 OpenAPI](openapi/api-v1.yaml) | 进程快照、数据库/Xray/订阅监听就绪探针、请求指标及对应 Go 契约测试 |
 | [开发指南](development.md) | 工具链、构建、验证、Go embed、目录拓扑、发布流程 |
 | [部署指南](deployment.md) | Linux 安装、Docker、反向代理、备份和恢复、标准订阅交付格式；以安装脚本/工作流为准 |
+| [systemd 在役实例升级](systemd-upgrade.md) | 停服条件、本地作业、独立回滚定时器、SSH 失联处置和外部确认 |
 | [首次账号初始化](upstream-v3.7.3-bootstrap.md) | 新库不创建默认账号；CLI 初始化与既有账号兼容 |
 | [入站创建指南](inbound-creation-guide.md) | 现有 Vue 表单、协议、客户端和导出 |
 | [运行可靠性](runtime-reliability.md) | HTTP 超时、调度、Xray 进程与运行边界 |

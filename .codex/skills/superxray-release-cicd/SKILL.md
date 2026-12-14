@@ -42,7 +42,7 @@ The gate checks Git status, semantic versioning, `CHANGELOG.md`, workflow trigge
 1. Confirm `git status --porcelain` is clean or list unrelated local changes without reverting them.
 2. Confirm `config/version`, docs, README references, and `CHANGELOG.md` agree.
 3. Run `.codex/skills/superxray-release-cicd/scripts/release_gate.py --install-tools`.
-4. Push changes to `main`; wait for CI and CodeQL.
+4. Push changes to `main`. Wait for successful Release SuperXray, Multi-Arch Test and CodeQL results on the exact commit before tagging.
 5. Create an annotated semantic version tag:
 
 ```bash
@@ -60,6 +60,10 @@ SHA256SUMS
 release notes for vX.Y.Z
 ```
 8. Verify GHCR contains the optional multi-arch image `ghcr.io/superaddmin/superxray-gui` for `linux/amd64` and `linux/arm64` when `docker.yml` runs.
+
+## Server upgrade handoff
+
+For a requested server rollout, verify the published release, architecture and SHA256SUMS first. Follow [superxray-server-deployment](../superxray-server-deployment/SKILL.md) and the [systemd upgrade runbook](../../../docs/systemd-upgrade.md). Before stopping a live systemd instance, verify the external monitoring baseline, server-local switch job and independent rollback timer. Never run the stop-to-start sequence inside SSH. Require external service checks before confirming the switch and disarming rollback. Report publication, deployment and recovery separately.
 
 ## Rollback
 

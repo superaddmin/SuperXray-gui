@@ -143,6 +143,8 @@ In a local Xray `26.11.9` loopback test, all 50 simulated Claude streams finishe
 
 ### One-click install (Linux)
 
+For an existing systemd instance, follow the [server upgrade runbook](docs/systemd-upgrade.md). Verify external monitoring and arm an independent rollback timer before submitting the switch as a server-local systemd job.
+
 ```bash
 bash <(curl -Ls https://raw.githubusercontent.com/superaddmin/SuperXray-gui/main/install.sh)
 ```

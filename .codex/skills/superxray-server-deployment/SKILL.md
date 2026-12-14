@@ -1,13 +1,13 @@
 ---
 name: superxray-server-deployment
-description: "Deploy and verify SuperXray on a Linux server, then produce the standard delivery text for long-term, three-month and six-month Clash/Mihomo subscriptions plus one long-term authenticated SOCKS5 connection. Use for server rollout, post-deployment checks, subscription delivery, or deployment incident retrospectives."
+description: "Upgrade or recover SuperXray on Linux using a server-local systemd job, an independent rollback timer and external monitoring. Use for SSH disconnects, deployment verification, incident reviews, new installations and Clash/Mihomo or SOCKS5 delivery."
 ---
 
 # SuperXray 服务器部署与交付
 
 ## 目的
 
-把“代码已推送”与“服务器已可用”分开验证。每次部署都要留下可复现的运行态证据，并输出一份脱敏交付摘要，至少包含：
+分别验证代码发布、目标机运行和用户访问。已有 systemd 节点升级按[在役升级流程](#在役-systemd-升级必读)执行，保留现有账号、配额和订阅。只有新装或明确要求新增交付时才创建账户和渲染交付文本。新装交付清单包含以下内容。
 
 - 长期、三个月和六个月的 Clash/Mihomo 订阅入口、到期时间和诊断计数；
 - 一个长期 SOCKS5 的主机、端口、用户名、密码和 URI 格式；
@@ -23,12 +23,22 @@ description: "Deploy and verify SuperXray on a Linux server, then produce the st
 - 线上部署后检查服务、端口、证书、订阅内容、Xray 链路和日志；
 - 复盘部署失败、订阅地址漂移、证书异常、端口冲突或 SSH/脚本问题。
 
-## 执行顺序
+## 在役 systemd 升级必读
+
+先读[在役实例升级手册](../../../docs/systemd-upgrade.md)、[外部验收条件](../../../docs/operations-readiness.md#升级期间的外部验收)和[交接记录](references/deployment-runbook.md#在役升级记录)。不得用 SSH 前台脚本、`trap`、`nohup`、`x-ui update` 或一键安装器直接串接停服、迁移和启动。
+
+1. 按下方第 1–3 步核对主机、正式版资产和 SHA-256。备份并演练副本迁移，确定保留新增写入的回退策略。准备受保护、可脱离 SSH 独立运行的切换、回滚、确认入口。仓库未自动安装这些作业。
+2. **停服前逐项取证。** 独立监控机已采集用户路径基线并能告警。回滚作业已通过系统级 `systemd-run --on-active` 或等效独立 timer 排期，核实 `active/waiting`、触发对象、触发时间及恢复预算。服务器本地升级作业具备互斥、限时、持久阶段和幂等保护。任一项缺失时保持旧服务运行，先补齐条件。
+3. 由系统级 systemd 作业执行停服、停机快照、切换、迁移、启动与限时自检。跳过新装步骤 4–6。SSH 断连或返回不确定时，持续外部监测，按原编号核对作业、timer、服务、持久状态和 UTC 日志，禁止重新提交切换。
+4. 按第 7–9 步核对启用的业务。外部连续就绪、已有订阅和实际出口验收通过后，由确认作业在锁内核对本次版本、编号、时限和外部证据，先写入确认再解除 timer。任何关键失败立即触发本地回滚，未确认到期自动回滚。采集缺失、迁移成功或单次 200 均不能解除保护。
+5. 记录停服至启动、停服至业务恢复的时长与最终版本。观察到原回滚时刻之后，复查服务重启次数、错误、计量和外部状态。回滚超时或失败立即告警并经带外控制台接管。使用在役升级记录替代新装步骤 10。
+
+## 首次安装和业务验收
 
 1. **划定范围和回滚点**：先记录当前 commit、版本、目标架构、部署方式、服务器快照/数据库备份位置和未提交的无关改动。不要为了“清理工作区”回滚用户已有改动。
 2. **核对发布产物**：读取 `config/version`、`CHANGELOG.md` 和 Release 资产；目标服务器先执行 `uname -m`，将 `x86_64` 映射到 `amd64`，将 `aarch64/arm64` 映射到 `arm64`。不要把错误架构的面板或 Xray 二进制上传到服务器。
 3. **安全连接服务器**：优先使用 SSH key；密码只能由交互式提示或受保护的凭据注入提供，不能写入命令行、脚本、日志或 Git。固定并核对主机指纹；Windows OpenSSH 遇到 `known_hosts` 权限错误时使用临时受保护的 known-hosts 文件，不能为了省事关闭主机校验。
-4. **安装/更新**：备份实际数据库（默认 `/etc/x-ui/x-ui.db`）、证书和当前二进制。使用服务相同的数据库目录，在安装目录执行面板二进制的 `migrate`，默认命令为 `/usr/local/x-ui/x-ui migrate`。自定义安装路径取 `XUI_MAIN_FOLDER`。通过该二进制的 `setting` 配置初始账号和面板路径。按实际服务定义加载环境变量：Debian、RHEL、Arch 的 unit 分别读取 `/etc/default/x-ui`、`/etc/sysconfig/x-ui`、`/etc/conf.d/x-ui`。改动 unit 后重新加载 systemd，并启动或重启服务。Alpine 安装使用 OpenRC。
+4. **首次安装**。核实目标为空库，在安装目录执行面板二进制的 `migrate`，默认命令为 `/usr/local/x-ui/x-ui migrate`。自定义安装路径取 `XUI_MAIN_FOLDER`。按实际服务配置数据库和环境，Debian、RHEL、Arch 的 unit 分别读取 `/etc/default/x-ui`、`/etc/sysconfig/x-ui`、`/etc/conf.d/x-ui`。通过该二进制的 `setting` 配置初始账号和面板路径，重载 unit 后启动服务。Alpine 使用 OpenRC。
 5. **创建主节点与期限订阅**：在同一个 VLESS（TLS Vision 或 Reality）入站内创建三个 client：长期（`expiryTime=0`）、三个月、六个月，各自拥有独立 `subId`。`expiryTime` 是 Unix 毫秒；有效期按日历月 `AddDate(0, 3, 0)` / `AddDate(0, 6, 0)` 计算，同时记录 UTC 可读时间。不要把三个月/六个月放到 mixed/SOCKS5 入站：当前代码不会读取 `mixed` 入站 `settings.accounts[].expiryTime`。
    生成时记录同一个 `issuedAt`，分别计算 `issuedAt.AddDate(0, 3, 0)` 和 `issuedAt.AddDate(0, 6, 0)`，为每个期限分配独立客户端/subId，保存 Unix 毫秒后再用 GET 和 diagnose 回读核对。
 6. **生成长期 SOCKS5**：使用 `mixed` 入站，在 `settings.accounts[]` 中创建一个启用的长期账号，并分配独立 `subId`。核对监听端口及防火墙，交付主机、端口、用户名、密码和该账号的 Clash 订阅链接。审计 manifest 同时记录与表单字段匹配的 `socks5://` URI，其中用户名和密码须分别 URL 编码。
@@ -66,7 +76,7 @@ description: "Deploy and verify SuperXray on a Linux server, then produce the st
 | 本地 Xray 测试启动失败 | 本地端口占用 | 启动前探测空闲端口；不要固定复用已被占用的端口 |
 | 证书菜单显示成功但 HTTPS 失败 | 实际 TLS 握手 | 用 `curl -fsS` 或 `openssl s_client` 验证证书链、SAN 和域名/IP 一致性 |
 | 服务器能开面板但公网订阅失败 | 安全组、防火墙、监听地址 | 同时检查云安全组、本机防火墙、`ss` 和公网 GET |
-| PowerShell 远程命令引号/`printf` 异常 | 本地 shell 与远端 shell | 显式使用 `ssh ... "bash -s"` 或 heredoc；避免把 PowerShell 语法当 Bash 执行 |
+| SSH 中断、返回码不明或迁移完成后面板不可达 | 外部样本、变更编号、本地作业和回滚 timer | 保留保护，按[失联与恢复](../../../docs/systemd-upgrade.md#失联与恢复)查证，不在 SSH 内重放切换 |
 
 ## 最小验证命令
 
@@ -104,7 +114,7 @@ python .codex/skills/superxray-project-context/scripts/validate_codex_config.py
 
 ## 回滚
 
-部署失败时先停止新进程，恢复上一版 `/usr/local/x-ui`、systemd unit、`/etc/x-ui/x-ui.db` 和证书备份，执行 `systemctl daemon-reload && systemctl restart x-ui`，然后重复服务端、订阅、公网代理三组验证。不要通过删除数据库、重置账号或删除远程 tag 来掩盖部署失败。
+由本地回滚作业按持久阶段执行。先确认新服务和其他写入者已停。兼容时回退程序并保留当前数据库。仅在预先验证迁移不兼容且有新增数据保护方案时恢复一致停机快照，隔离失败库和全部 sidecar，恢复实际变更的程序与配置并复测。失败后保留现场，不删除数据库、不重置账号、不改写远程 tag。
 
 ## 参考
 

@@ -1,6 +1,19 @@
 # 部署交付 Runbook（脱敏模板）
 
-本文只描述交付格式和验证顺序。真实服务器值必须写入 `.local/ops/<deployment-id>/` 或密码管理器；不要把真实值复制回本文。
+本文记录在役升级验收及新装交付格式。真实服务器值只保存在受保护的运维目录或密码管理器中。只读取本次变更所需的字段，禁止将含凭据的搜索结果或日志原文回显到会话。
+
+## 在役升级记录
+
+按[本地作业与回滚手册](../../../../docs/systemd-upgrade.md)执行。已有节点使用原账户，只填下表及适用的业务验证项，跳过新装交付模板。缺失项标记为未知并说明原因。停服前三行必须有可核验证据。
+
+| 阶段 | 脱敏交接项 |
+| --- | --- |
+| 准备 | 匿名节点、唯一变更编号、UTC 起点、架构、旧版与目标版摘要、受限备份索引、副本迁移与恢复策略 |
+| 外部基线 | 独立监控机、采样时间、TLS、依赖预期、业务基线、告警接收验证、静默到期时间 |
+| 停服前保护 | 升级与回滚 unit、timer 的 active/waiting、触发对象与下一触发时刻、确认截止时间、恢复期限、演练结果 |
+| 本机执行 | 作业退出状态、停机快照完整性、迁移结果、实际进程摘要、启动时间、监听、计量与重启次数 |
+| 外部验收 | 切换后样本数、首次失败及首次业务成功时间、订阅正文与诊断、出口及适用的 UDP 结果 |
+| 最终结论 | 已确认、已回滚或待接管，最终版本、停服时长、业务中断时长、定时器解除或触发证据、原截止时刻后复测结果 |
 
 ## 标准订阅交付格式
 
@@ -146,13 +159,13 @@ unset SOCKS_USERNAME SOCKS_PASSWORD
 
 ## 服务器巡检证据
 
-对 systemd 部署先用 `systemctl cat x-ui` 核对当前 `ExecStart` 和 `EnvironmentFile`（记录时脱敏）。仓库的 Debian、RHEL、Arch 模板分别读取 `/etc/default/x-ui`、`/etc/sysconfig/x-ui`、`/etc/conf.d/x-ui`。需要迁移时在服务所用数据库目录环境中执行已安装的面板二进制，默认 `/usr/local/x-ui/x-ui migrate`；`/usr/bin/x-ui` 是菜单入口。Alpine 使用 OpenRC。
+对 systemd 部署先用 `systemctl cat x-ui` 核对当前 `ExecStart` 和 `EnvironmentFile`（记录时脱敏）。仓库的 Debian、RHEL、Arch 模板分别读取 `/etc/default/x-ui`、`/etc/sysconfig/x-ui`、`/etc/conf.d/x-ui`。在役升级时只由目标机升级作业在服务相同的工作目录和数据库环境中调用面板二进制执行迁移。`/usr/bin/x-ui` 是菜单入口。Alpine 使用 OpenRC。
 
 保留命令和脱敏结果：
 
 ```bash
 systemctl is-active x-ui.service
-ps -eo pid,comm,args | grep -E 'x-ui|xray' | grep -v grep
+ps -eo pid,comm | grep -E 'x-ui|xray'
 ss -lntp | grep -E ':(<WEB_PORT>|<SUB_PORT>|<SOCKS_PORT>|<XRAY_PORT>)'
 # settings.udp=true 或协议需要 UDP 时追加
 ss -lunp | grep -E ':(<SOCKS_PORT>|<XRAY_PORT>)'
@@ -182,4 +195,4 @@ proxy_set_header X-Forwarded-Proto $scheme;
 - 上一版本 commit、面板版本和 Xray 版本；
 - 数据库/证书/二进制备份位置；
 - 首个错误和最小复现命令；
-- 回滚命令及回滚后的 `systemctl`、`ss`、订阅诊断和代理出口结果。
+- 回滚触发方式、作业状态、数据库保留或恢复依据、新增写入核对结果，以及恢复后的 `systemctl`、`ss`、订阅诊断和代理出口结果。

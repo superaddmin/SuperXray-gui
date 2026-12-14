@@ -26,6 +26,10 @@ Cover changed behavior and add regression tests for bug fixes. CI has no percent
 - **UI:** In `frontend/`, run `npm run typecheck` and `npm test`. The latter runs `frontend/tests/*.test.ts` with Node's test runner.
 - **Browser:** Set `SUPERXRAY_E2E_BASE_URL`, `SUPERXRAY_E2E_USERNAME`, and `SUPERXRAY_E2E_PASSWORD` for a running, isolated panel. From the root, run `npm ci`, `npx playwright install chromium`, then `npm run e2e` (`tests/e2e/*.spec.ts`). Tests skip without credentials.
 
+## Server upgrades
+
+For an existing systemd instance, use [superxray-server-deployment](.codex/skills/superxray-server-deployment/SKILL.md) and the [upgrade runbook](docs/systemd-upgrade.md). Before stopping the service, verify an external monitoring baseline, a server-local systemd switch job and an independent rollback timer. Never run the stop-to-start sequence in an SSH shell. Require external business checks before confirming the change and disarming rollback. On disconnect, inspect the original job and timer before taking further action.
+
 ## Commits and pull requests
 
 Use focused commits with a type (`feat`, `fix`, `docs`, `chore`) and a short Chinese summary, e.g. `feat: 支持从客户端总览启停客户端`. Link related issues, describe affected areas, report verification results and rollback steps, and attach screenshots for visible UI changes. Update `docs/` when behavior changes. Run `python scripts/secret_scan.py`; never commit `.env`, live databases, or real subscription URLs.

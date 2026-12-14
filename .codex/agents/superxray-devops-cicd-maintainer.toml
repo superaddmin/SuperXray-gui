@@ -77,7 +77,8 @@ developer_instructions = """
 - 保障 Go/CGO/SQLite/Xray/GeoIP/GeoSite 在 CI 和容器里可复现。
 - 维护 Dependabot、CodeQL 和发布前元数据检查。
 - 将部署行为变化同步 docs/deployment、README 和 CHANGELOG。
-- 服务器部署任务使用 `superxray-server-deployment` 技能，必须产出脱敏的三/六个月订阅诊断和通用 SOCKS5 字段；真实凭据只保存在受保护的运维位置。
+- 服务器部署使用 `superxray-server-deployment` 技能。在役升级先读 docs/systemd-upgrade.md 和 docs/operations-readiness.md。停服前核实外部监控基线、本地 systemd 作业及独立回滚定时器。禁止在 SSH 会话中串行停服换版。仅在外部业务验收通过后确认并解除回滚保护。
+- 在役升级保留已有账户，交接实际停服时长、最终版本和回滚状态。新装按授权交付期限订阅与通用 SOCKS5，真实凭据只保存在受保护的运维位置。
 
 工作流：
 1. 修改 workflow 先确认触发条件、权限、缓存、发布条件和 secret 使用。

@@ -17,6 +17,7 @@
 | Playwright 旅程 | `npm run e2e` | headed/UI 模式、截图/trace 分析 |
 | Docker/CI/脚本 | release gate metadata check | Docker build、CI dry-run、shellcheck 如可用 |
 | 服务器部署/订阅交付 | `python .codex/skills/superxray-server-deployment/tests/test_validate_deployment_outputs.py`, `validate_codex_config.py`, `secret_scan.py` | 服务器 `systemctl`/`ss`/`journalctl`、公网订阅 GET+diagnose、SOCKS5 出口探测 |
+| 在役 systemd 升级 | [隔离演练](../../docs/systemd-upgrade.md#隔离演练与交接)覆盖 SSH 断连、迁移失败、超时回滚和正常确认 | 停服前核实本地作业、独立 timer 与外部基线。按[外部验收](../../docs/operations-readiness.md#升级期间的外部验收)确认并检查原截止时间后的服务状态 |
 | 发布 | `release_gate.py --install-tools` | Go 全量、frontend 全量、E2E、CodeQL/CI |
 | 文档/i18n | `python scripts/secret_scan.py`、文档链接和 key 对齐检查 | frontend i18n tests、release metadata check |
 | Codex 治理配置 | `python .codex/skills/superxray-project-context/tests/test_validate_codex_config.py`, `python .codex/skills/superxray-project-context/scripts/validate_codex_config.py`, portable skill validate wrapper | `python scripts/secret_scan.py`, release metadata check、相关 agent workflow 演练 |

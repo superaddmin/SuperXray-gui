@@ -9,6 +9,8 @@
 
 ## 1. 部署前必须了解
 
+**升级现有 systemd 节点请先读[在役实例升级手册](systemd-upgrade.md)。** 停服前先从独立监控机建立基线，核实回滚定时器已排期，再由服务器本地 systemd 作业执行切换。缺少保护时保持原服务运行。第 4、8 节的安装示例限首次安装。
+
 部署含依赖探针的版本后，可从用户访问路径检查数据库、Xray 和订阅监听。按节点设置外部告警、维护静默和恢复验收。[监测配置和操作步骤](operations-readiness.md)
 
 SuperXray 是一个基于 Web 的 Xray-core 管理面板，后端使用 Go 编写，默认使用 SQLite 保存面板配置和入站数据。服务器部署包括以下组件：
@@ -136,6 +138,8 @@ dpkg --print-architecture 2>/dev/null || true
 
 ### 4.1 执行安装
 
+已有 systemd 实例请直接进入[升级流程](systemd-upgrade.md)。下列首次安装命令不包含独立回滚定时器。
+
 建议先进入 root shell，避免 `sudo` 与 Bash 进程替换语法产生权限问题：
 
 ```bash
@@ -246,7 +250,7 @@ tail -n 100 /var/log/x-ui/3xui.log
 | `x-ui disable` | 关闭开机自启 |
 | `x-ui log` | 查看面板日志 |
 | `x-ui banlog` | 查看 fail2ban 封禁日志 |
-| `x-ui update` | 更新面板程序 |
+| `x-ui update` | 同步更新入口。远程升级在役 systemd 节点请用[本地作业与定时回滚](systemd-upgrade.md) |
 | `x-ui update-all-geofiles` | 更新全部 GeoIP/GeoSite 数据文件 |
 | `x-ui legacy` | 安装指定历史版本 |
 | `x-ui install` | 安装面板 |
@@ -635,7 +639,7 @@ docker compose up -d --build
 
 ### 8.1 进入 root shell 并准备基础环境
 
-后续命令在同一个 root Bash shell 中执行，避免环境变量丢失；任一步失败先停止后续安装。已有部署先按第 10 节备份数据库和证书，并保留安装目录及服务文件供回滚。
+首次安装在同一个 root Bash shell 中准备环境。先检查已有 unit、进程、安装目录和数据库，包括自定义路径。任何一项已存在时转到[在役实例升级手册](systemd-upgrade.md)，不要运行下面的覆盖安装步骤。
 
 ```bash
 sudo -i
@@ -693,7 +697,7 @@ tar -xzf "${DEPLOY_STAGE}/x-ui-linux-${XUI_ARCH}.tar.gz" -C "${DEPLOY_STAGE}"
 安装到系统目录：
 
 ```bash
-systemctl stop x-ui 2>/dev/null || true
+test ! -e /usr/local/x-ui/x-ui && test ! -e /etc/x-ui/x-ui.db || exit 1
 
 install -d -m 0755 /usr/local/x-ui
 install -d -m 0700 /etc/x-ui
@@ -743,7 +747,7 @@ sh ./DockerInit.sh "${XUI_ARCH}"
 安装源码构建产物：
 
 ```bash
-systemctl stop x-ui 2>/dev/null || true
+test ! -e /usr/local/x-ui/x-ui && test ! -e /etc/x-ui/x-ui.db || exit 1
 
 install -d -m 0755 /usr/local/x-ui
 install -d -m 0755 /usr/local/x-ui/bin
@@ -794,7 +798,7 @@ case "${XUI_ARCH}" in
     ;;
 esac
 
-systemctl stop x-ui 2>/dev/null || true
+test ! -e /usr/local/x-ui/x-ui && test ! -e /etc/x-ui/x-ui.db || exit 1
 
 install -d -m 0755 /usr/local/x-ui
 install -d -m 0755 /usr/local/x-ui/bin
@@ -829,7 +833,7 @@ EOF
 fi
 ```
 
-CLI 不会自动读取 systemd 的 EnvironmentFile。下面 `XUI_DB_FOLDER` 必须与核对后的服务值一致；示例使用默认 `/etc/x-ui`。对于空库初始化账号；已有部署升级仅运行迁移并保留原账号、端口和路径，不执行下方账号设置命令。密码通过命令行传入会短暂出现在进程参数/终端历史中，只在受控终端执行：
+CLI 不会自动读取 systemd 的 EnvironmentFile。下面 `XUI_DB_FOLDER` 必须与核对后的服务值一致，示例使用默认 `/etc/x-ui`。仅对首次安装的空库初始化账号。已有部署由[升级作业](systemd-upgrade.md)负责迁移，保留原账号、端口和路径。密码通过命令行传入会短暂出现在进程参数或终端历史中，只在受控终端执行。
 
 ```bash
 XUI_DB_FOLDER=/etc/x-ui /usr/local/x-ui/x-ui migrate
@@ -1013,13 +1017,15 @@ VLESS Reality 入站保存前必须提供有效 `target`，否则 Xray 会拒绝
 
 ### 10.1 systemd 部署备份
 
-最重要的文件是 `/etc/x-ui/x-ui.db`。建议在停止服务后复制，避免 SQLite 写入中途备份不一致：
+日常备份优先在线导出，或用 SQLite backup API 创建一致快照。下例在目标机使用 SQLite CLI 的 `.backup`，先核对实际数据库路径。升级时的停机快照由[本地升级作业](systemd-upgrade.md)在停止所有写入者后另行生成。
 
 ```bash
+set -euo pipefail
 sudo install -d -m 0700 /backup/SuperXray
-sudo systemctl stop x-ui
-sudo cp -a /etc/x-ui "/backup/SuperXray/db-$(date +%F-%H%M%S)"
-sudo systemctl start x-ui
+backup=$(sudo mktemp -d /backup/SuperXray/db-XXXXXXXX)
+sudo sqlite3 -readonly /etc/x-ui/x-ui.db ".backup '$backup/x-ui.db'"
+sudo chmod 0600 "$backup/x-ui.db"
+test "$(sudo sqlite3 -readonly "$backup/x-ui.db" 'PRAGMA integrity_check')" = ok
 ```
 
 如果使用了面板证书，也备份证书目录：
@@ -1032,15 +1038,13 @@ sudo cp -a /root/cert "/backup/SuperXray/cert-$(date +%F-%H%M%S)"
 
 优先在面板导入已验证的 SQLite 备份：导入限制 64 MiB，检查文件头/完整性，在私有候选数据库上完成事务迁移与 Xray 配置预检，然后串行替换。导入或启动失败时尝试恢复原库与旧核心；若返回恢复失败，保留错误中指出的回滚文件并人工处理。不能用这一机制代替独立备份。
 
-面板无法启动时可离线恢复。以下在 root Bash shell 执行，先替换 `RESTORE_SOURCE`；它必须是已停止写入时备份的完整数据库目录，或 SQLite backup API 生成的一致快照目录，不得混合不同时间的 DB/WAL/SHM。步骤会保留原目录，迁移失败则不启动服务：
+仅当面板已停且确认需要整库恢复时，才由目标机上的恢复作业执行下列离线步骤。禁止在 SSH 会话内逐条停服换库。先核实所有写入者已停、备份时间点、恢复权限和新增数据处理方案。将 `RESTORE_SOURCE` 指向无其他文件的完整停机备份目录或一致快照目录。兼容的程序回退应保留现有数据库。参见[失联与恢复](systemd-upgrade.md#失联与恢复)。
 
 ```bash
-sudo -i
 set -euo pipefail
 RESTORE_SOURCE=/backup/SuperXray/db-YYYY-MM-DD-HHMMSS
 test -s "${RESTORE_SOURCE}/x-ui.db"
-systemctl stop x-ui
-# 同时停止其他使用该数据库的 CLI/进程；不能只停 Web 请求。
+test "$(systemctl show x-ui.service -p ActiveState --value)" = inactive
 RESTORE_STAGE="$(mktemp -d /etc/.superxray-restore.XXXXXX)"
 chmod 0700 "${RESTORE_STAGE}"
 cp -a "${RESTORE_SOURCE}/." "${RESTORE_STAGE}/"
@@ -1079,12 +1083,9 @@ docker compose start 3xui
 
 ## 11. 更新与维护
 
-### 11.1 一键脚本部署更新
+### 11.1 在役 systemd 节点更新
 
-```bash
-x-ui update
-x-ui restart
-```
+包括原先通过一键脚本安装的实例。按[在役实例升级手册](systemd-upgrade.md)执行，先外部采样和副本演练，再安排独立回滚定时器，最后提交服务器本地 systemd 作业。仅在外部业务验收通过后确认升级、解除定时器并继续观察。SSH 断线后按原变更编号查状态，避免重复停服或迁移。
 
 更新 GeoIP/GeoSite 数据：
 
@@ -1262,12 +1263,12 @@ docker compose restart 3xui
 3. `ss -tulpen` 能看到面板端口、订阅端口和 Xray 入站端口。
 4. 浏览器访问 `https://<域名>/<webBasePath>` 可以登录。
 5. 登录后立即确认用户名、双因素认证、证书和订阅设置。
-6. 创建一个测试入站和客户端。
+6. 首次安装在授权范围内创建测试入站和客户端。在役升级使用已有的验收账户。
 7. 客户端导入配置后可以连通。
 8. 面板首页能看到 Xray Running 和流量变化。
 9. 备份 `/etc/x-ui/x-ui.db` 并记录恢复步骤。
 
-做到这里，服务器部署就算稳稳落地了。后续变更端口、证书、反向代理或入站协议时，按“先备份、再改动、后验证”的顺序执行。
+在役升级还要核对[外部确认和解除定时器](systemd-upgrade.md#外部确认和解除定时器)，记录实际停服时长、首次业务恢复时间和回滚状态。
 
 ---
 
