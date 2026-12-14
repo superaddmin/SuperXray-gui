@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: SuperXray Panel API
-  version: 3.7.8
+  version: 3.8.1
   x-source-audit-date: '2026-10-23'
   description: |
     Machine-readable contract for the Vue panel API implemented by the local Go/Gin backend.
@@ -183,6 +183,8 @@ paths:
           $ref: '#/components/responses/ForbiddenCSRF'
         '404':
           $ref: '#/components/responses/AuthNotFound'
+        '409':
+          description: The inbound changed since the supplied revision.
   /panel/api/inbounds/clientIps/{email}:
     post:
       tags: [Inbounds]
@@ -290,6 +292,8 @@ paths:
           $ref: '#/components/responses/ForbiddenCSRF'
         '404':
           $ref: '#/components/responses/AuthNotFound'
+        '409':
+          description: The inbound changed since the supplied revision.
   /panel/api/inbounds/{id}/resetClientTraffic/{email}:
     post:
       tags: [Inbounds]
@@ -1488,6 +1492,9 @@ components:
               outboundTestUrl:
                 type: string
                 format: uri
+              revision:
+                type: string
+                description: Opaque editor revision. A conflict returns success=false. On success obj contains state and revision.
     WarpActionForm:
       required: false
       content:
@@ -1616,6 +1623,13 @@ components:
       type: object
       additionalProperties: true
       properties:
+        revision:
+          type: string
+          description: Optional precondition for inbound and client edits. Excludes traffic counters.
+        enableOnly:
+          type: boolean
+          writeOnly: true
+          description: Apply only the enable flag during an inbound update.
         id:
           type: integer
         up:

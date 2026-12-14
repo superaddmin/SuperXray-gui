@@ -1,6 +1,6 @@
 # 文档索引
 
-仓库版本由 [`config/version`](../config/version) 声明为 `3.7.8`。Release 和 Docker 默认分发 Xray `26.11.9`，Go API 类型依赖沿用 `26.10.10` 基线，Go 工具链声明为 `1.27.4`。本轮现场证据和验证范围见 [2026-12-10 维护审计](../plans/maintenance-audit-2026-12-10.md)。
+仓库版本由 [`config/version`](../config/version) 声明为 `3.8.1`。Release 和 Docker 默认分发 Xray `26.11.9`，Go API 类型依赖沿用 `26.10.10` 基线，Go 工具链声明为 `1.27.4`。本轮现场证据和验证范围见 [2026-12-10 维护审计](../plans/maintenance-audit-2026-12-10.md)。
 
 ## 当前实现与使用
 

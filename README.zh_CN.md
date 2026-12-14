@@ -121,7 +121,7 @@ bash <(curl -Ls https://raw.githubusercontent.com/superaddmin/SuperXray-gui/main
 如需固定安装当前版本：
 
 ```bash
-bash <(curl -Ls https://raw.githubusercontent.com/superaddmin/SuperXray-gui/main/install.sh) v3.7.8
+bash <(curl -Ls https://raw.githubusercontent.com/superaddmin/SuperXray-gui/main/install.sh) v3.8.1
 ```
 
 一键脚本安装基础依赖和匹配架构的 GitHub Release 包。全新数据库默认生成账号，沿用端口 `2053` 和路径 `/super/`。请保存生成的凭据，按终端提示访问。Release 工作流打包 Linux `amd64` 与 `arm64`。
@@ -165,7 +165,7 @@ docker run -d --name superxray-gui --network host --restart unless-stopped \
   -v $PWD/cert:/root/cert \
   -e XRAY_VMESS_AEAD_FORCED=false \
   -e XUI_ENABLE_FAIL2BAN=true \
-  ghcr.io/superaddmin/superxray-gui:3.7.8
+  ghcr.io/superaddmin/superxray-gui:3.8.1
 ```
 
 如果需要基于本地源码构建：

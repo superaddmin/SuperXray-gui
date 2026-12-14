@@ -1,7 +1,7 @@
 # API 接口说明
 
 > **目标读者**：集成开发者 / 前端维护者
-> **适用版本**：`v3.7.8`
+> **适用版本**：`v3.8.1`
 > **源码核对日期**：2026-12-10。部署配置和外部服务须按节点验收。
 > **事实来源**：`web/controller/*`、`web/ui.go`、`web/middleware/security.go`、`web/websocket/*`、`sub/*`、`frontend/src/api/*`
 > **相关文档**：[系统架构设计](architecture.md) | [核心模块解析](modules.md) | [部署指南](deployment.md) | [Panel OpenAPI](openapi/panel-api.yaml) | [Versioned API OpenAPI](openapi/api-v1.yaml)
@@ -37,7 +37,7 @@ window.__SUPERXRAY_UI_CONFIG__ = {
   uiBasePath: "/panel/",
   csrfToken: "<session csrf token>",
   cspNonce: "<request nonce>",
-  version: "3.7.8.<asset-hash>"
+  version: "3.8.1.<asset-hash>"
 }
 ```
 
@@ -358,6 +358,7 @@ HTTP 状态码为 `403`。
 |---|---|---|---|
 | `xraySetting` | string | 是 | 完整 Xray JSON 模板字符串 |
 | `outboundTestUrl` | string | 否 | 保存到服务端设置中的出站测试 URL；为空时使用 `https://www.google.com/generate_204` |
+| `revision` | string | 否 | 编辑时读取的 `templateStatus.revision`。版本不匹配时返回 `success=false` 并保留现有值，成功时 `obj` 为提交后的模板状态和修订标识 |
 
 服务端先校验测速 URL，再解开历史响应包装、规范化模板，与已启用的入站合成候选配置，使用已安装的 Xray 执行 `run -test -config`。验证通过后在同一数据库事务内写入 `xrayTemplateConfig` 与 `xrayOutboundTestUrl`。预检或持久化失败时保留旧值。提交成功后发布设置修订；若运行中的模板与保存值不同，应用需要单独重启 Xray。[保存实现](../web/service/xray_setting.go)
 
@@ -451,7 +452,7 @@ HTTP 状态码为 `403`。
 | `GET` | `/options` | 无 | 轻量级 Inbound 选项列表，用于选择器/API 客户端 |
 | `GET` | `/get/:id` | `id` path int | 单个 Inbound |
 | `POST` | `/add` | `model.Inbound` 表单/JSON 绑定 | 保存后的 Inbound |
-| `POST` | `/update/:id` | `model.Inbound` 表单/JSON 绑定 | 保存后的 Inbound |
+| `POST` | `/update/:id` | `model.Inbound` 表单/JSON。传 `enableOnly=true` 仅更新开关。可携带读取时的 `revision`，冲突返回 HTTP 409 | 保存后的 Inbound |
 | `POST` | `/del/:id` | `id` path int | 通用响应 |
 | `POST` | `/import` | `data` 表单字段 | 通用响应，`obj` 为新保存的 Inbound |
 
@@ -502,7 +503,7 @@ Inbound 活跃写模型仍是 `database/model.Inbound`：
 | `POST` | `/:id/copyClients` | `sourceInboundId`、重复字段 `clientEmails`、`flow` |
 | `POST` | `/:id/delClient/:clientId` | 删除指定 client ID |
 | `POST` | `/:id/delClientByEmail/:email` | 按 email 删除客户端 |
-| `POST` | `/updateClient/:clientId` | `model.Inbound` 绑定，替换指定客户端 |
+| `POST` | `/updateClient/:clientId` | `model.Inbound` 绑定，替换指定客户端。可携带入站 `revision`，冲突返回 HTTP 409 |
 
 `copyClients` 复制方向为：从 `sourceInboundId` 读取客户端，复制到路径参数 `:id` 指定的目标 Inbound。
 

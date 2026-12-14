@@ -444,6 +444,10 @@
                   "format": "uri",
                   "type": "string"
                 },
+                "revision": {
+                  "description": "Opaque editor revision. A conflict returns success=false. On success obj contains state and revision.",
+                  "type": "string"
+                },
                 "xraySetting": {
                   "type": "string"
                 }
@@ -899,6 +903,11 @@
           "enable": {
             "type": "boolean"
           },
+          "enableOnly": {
+            "description": "Apply only the enable flag during an inbound update.",
+            "type": "boolean",
+            "writeOnly": true
+          },
           "expiryTime": {
             "format": "int64",
             "type": "integer"
@@ -933,6 +942,10 @@
             "type": "string"
           },
           "remark": {
+            "type": "string"
+          },
+          "revision": {
+            "description": "Optional precondition for inbound and client edits. Excludes traffic counters.",
             "type": "string"
           },
           "settings": {
@@ -1102,7 +1115,7 @@
   "info": {
     "description": "Machine-readable contract for the Vue panel API implemented by the local Go/Gin backend.\nRuntime deployments may prepend the configured webBasePath before these paths.\nThe legacy response envelope is web/entity.Msg: success, msg, obj.\nBusiness failures generally use HTTP 200 with success=false; callers must inspect the envelope.\nForwarded scheme and client IP are accepted only from SUPERXRAY_TRUSTED_PROXY_CIDRS.\n",
     "title": "SuperXray Panel API",
-    "version": "3.7.8",
+    "version": "3.8.1",
     "x-source-audit-date": "2026-10-23"
   },
   "openapi": "3.1.0",
@@ -2024,6 +2037,9 @@
           },
           "404": {
             "$ref": "#/components/responses/AuthNotFound"
+          },
+          "409": {
+            "description": "The inbound changed since the supplied revision."
           }
         },
         "security": [
@@ -2058,6 +2074,9 @@
           },
           "404": {
             "$ref": "#/components/responses/AuthNotFound"
+          },
+          "409": {
+            "description": "The inbound changed since the supplied revision."
           }
         },
         "security": [
