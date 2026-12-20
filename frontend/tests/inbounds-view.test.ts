@@ -4,6 +4,38 @@ import test from 'node:test';
 
 const source = readFileSync('frontend/src/views/InboundsView.vue', 'utf8');
 
+test('WireGuard confirms peer edits, both toggles and raw JSON updates before writing', () => {
+  const clients = readFileSync('frontend/src/views/ClientsView.vue', 'utf8');
+  const confirm = readFileSync('frontend/src/utils/confirmWireguardChange.ts', 'utf8');
+  assert.match(confirm, /onCancel: \(\) => resolve\(false\)/);
+  for (const view of [clients, source]) {
+    const toggle = view.slice(view.indexOf('async function toggleClient(')).split('\n}')[0];
+    assert.match(toggle, /await confirmWireguardChange\(appStore.locale\)/);
+    assert.doesNotMatch(toggle, /randomToken\(/);
+    assert.ok(view.includes("translate('wireguard.interruption'"));
+  }
+  for (const name of ['submitInbound', 'saveWireguardPeer']) {
+    const fn = source.slice(source.indexOf('async function ' + name + '(')).split('\n}')[0];
+    assert.match(
+      fn,
+      /await confirmWireguardChange\(appStore.locale\)[\s\S]*(?:updateInbound|saveInboundSettings)\(/,
+    );
+  }
+});
+
+test('WireGuard edits keep public-key-only peers out of subscriptions', () => {
+  assert.ok(
+    source.includes(
+      "subId: client.subId || (inbound.protocol === 'wireguard' ? '' : randomToken(16))",
+    ),
+  );
+  assert.ok(source.includes("editor.protocol === 'wireguard' ? undefined : randomToken(16)"));
+  assert.match(source, /if \(client.subId && !client.privateKey\)/);
+  assert.match(source, /privateKey: client.privateKey \|\| undefined/);
+  assert.match(source, /subId: client.subId \|\| undefined/);
+  assert.doesNotMatch(source, /10\.0\.0\.2\/32/);
+});
+
 test('inbound and both client forms preserve untouched quotas and track explicit edits', () => {
   assert.match(source, /originalTotalBytes: inbound\.total/);
   assert.match(

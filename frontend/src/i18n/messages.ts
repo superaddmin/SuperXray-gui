@@ -7,6 +7,8 @@ const messages = {
   'action.add': { 'zh-CN': '添加', 'en-US': 'Add' },
   'action.addResource': { 'zh-CN': '添加资源', 'en-US': 'Add Resource' },
   'action.apply': { 'zh-CN': '应用', 'en-US': 'Apply' },
+  'action.cancel': { 'zh-CN': '取消', 'en-US': 'Cancel' },
+  'action.confirm': { 'zh-CN': '确认', 'en-US': 'Confirm' },
   'action.copy': { 'zh-CN': '复制', 'en-US': 'Copy' },
   'action.copyLinks': { 'zh-CN': '复制链接', 'en-US': 'Copy Links' },
   'action.delete': { 'zh-CN': '删除', 'en-US': 'Delete' },
@@ -195,6 +197,7 @@ const messages = {
   'clients.detailsAction': { 'zh-CN': '详情', 'en-US': 'Details' },
   'clients.unnamed': { 'zh-CN': '未命名客户端', 'en-US': 'Unnamed client' },
   'clients.unknown': { 'zh-CN': '未知', 'en-US': 'Unknown' },
+  'clients.noStats': { 'zh-CN': '暂无统计', 'en-US': 'No statistics' },
   'clients.unlimited': { 'zh-CN': '不限量', 'en-US': 'Unlimited' },
   'clients.allInboundsHint': { 'zh-CN': '所有入站的客户端总数', 'en-US': 'Across all inbounds' },
   'clients.enabledHint': { 'zh-CN': '已启用的客户端数', 'en-US': 'Enabled client records' },
@@ -310,6 +313,112 @@ const messages = {
   'inbounds.importJson': { 'zh-CN': '导入 JSON', 'en-US': 'Import JSON' },
   'inbounds.streamSettingsForm': { 'zh-CN': '传输设置表单', 'en-US': 'Stream Settings Form' },
   'inbounds.wireguardSettings': { 'zh-CN': 'WireGuard 设置', 'en-US': 'WireGuard Settings' },
+  'status.xrayPending': { 'zh-CN': 'Xray 有待应用的更改', 'en-US': 'Xray changes pending' },
+  'status.writeUnknown': {
+    'zh-CN': '未收到保存结果，请刷新核对，勿重复提交。',
+    'en-US': 'Save result unknown. Refresh and verify before resubmitting.',
+  },
+  'status.revisionUnknown': { 'zh-CN': '无法回读版本。', 'en-US': 'Revision unavailable.' },
+  'status.inboundAbsent': { 'zh-CN': '未找到匹配入站。', 'en-US': 'No matching inbound found.' },
+  'status.inboundFound': { 'zh-CN': '已找到匹配入站。', 'en-US': 'Matching inbound found.' },
+  'status.revisionChanged': { 'zh-CN': '入站版本已变化。', 'en-US': 'Inbound revision changed.' },
+  'status.revisionUnchanged': {
+    'zh-CN': '入站版本暂未变化。',
+    'en-US': 'Inbound revision unchanged so far.',
+  },
+  'status.pendingUnknown': {
+    'zh-CN': 'Xray 重启状态未知。',
+    'en-US': 'Xray restart status unknown.',
+  },
+  'status.noRestartPending': {
+    'zh-CN': '当前未检测到 Xray 待重启请求。',
+    'en-US': 'No Xray restart currently pending.',
+  },
+  'status.inboundSyncPending': {
+    'zh-CN': '入站已保存，运行时同步未完成。请检查 Xray 状态，恢复时可能重启整个核心。',
+    'en-US':
+      'Inbound saved. Runtime sync is pending. Check Xray status. Recovery may restart the entire core.',
+  },
+  'wireguard.confirmTitle': {
+    'zh-CN': '确认重建 WireGuard 入站？',
+    'en-US': 'Rebuild WireGuard inbound?',
+  },
+  'wireguard.interruption': {
+    'zh-CN':
+      '更改 WireGuard 入站或 Peer 可能中断该入站所有 Peer 的连接。停用最后一个 Peer 会关闭监听。更换密钥或地址后，请同步更新客户端配置。',
+    'en-US':
+      'Changing a WireGuard inbound or peer may interrupt all peers on that inbound. Disabling the last peer closes the listener. Update client configurations after key or address changes.',
+  },
+  'wireguard.interfaceAddress': { 'zh-CN': '接口地址', 'en-US': 'Interface Address' },
+  'wireguard.addressHint': {
+    'zh-CN':
+      '每行一个接口地址。前缀用于面板分配 Peer 地址，优先使用 IPv4。变更网段后请检查已有 Peer 地址。',
+    'en-US':
+      'Enter one interface address per line. The panel uses prefixes to allocate peer addresses, preferring IPv4. Review existing peers after a subnet change.',
+  },
+  'wireguard.shareNeedsKey': {
+    'zh-CN': '客户端自行保管私钥，面板无法生成完整分享配置。',
+    'en-US': 'The client holds the private key. The panel cannot generate a complete share link.',
+  },
+  'wireguard.enterPeerAddress': {
+    'zh-CN': '无法自动分配地址。请在 Settings JSON 中手动填写 Peer 的 allowedIPs，或配置可用网段。',
+    'en-US': 'Enter a peer address in Settings JSON (allowedIPs) or configure a usable subnet.',
+  },
+  'wireguard.invalidSubId': {
+    'zh-CN':
+      '订阅 ID 必须是单个 URL 路径段，不能是 . 或 ..，也不能包含空白、控制字符、斜杠、反斜杠、?、# 或 %。',
+    'en-US':
+      'Use a single URL path segment for Sub ID. Avoid dot segments, whitespace, control characters, slashes, backslashes, ?, # and %.',
+  },
+  'wireguard.manualAddress': {
+    'zh-CN': '未配置网段，请手工填写 Peer 地址。',
+    'en-US': 'No subnet configured. Enter peer addresses manually.',
+  },
+  'wireguard.noFreeAddress': {
+    'zh-CN': '无法预填可用地址，请检查接口网段及已有 Peer 地址。',
+    'en-US':
+      'No address could be allocated. Check the interface subnets and existing peer addresses.',
+  },
+  'wireguard.allowedHint': {
+    'zh-CN':
+      '首行是客户端隧道地址（/32 或 /128）。有网段时须在网段内。所有地址均须避开服务端及其他 Peer。',
+    'en-US':
+      'The first line is the client tunnel address (/32 or /128). Use a configured subnet if present. Avoid all server and other peer addresses.',
+  },
+  'wireguard.publicOnly': { 'zh-CN': '仅保留公钥', 'en-US': 'Use public key only' },
+  'wireguard.keyHint': {
+    'zh-CN': '由客户端保管私钥时，请留空私钥和订阅 ID。托管订阅需要与公钥匹配的私钥。',
+    'en-US':
+      'Leave the private key and Sub ID blank for client-managed keys. A managed subscription requires the matching private key.',
+  },
+  'wireguard.peerRequired': {
+    'zh-CN': 'WireGuard 至少需要一个 Peer。',
+    'en-US': 'WireGuard requires at least one peer',
+  },
+  'wireguard.serverKeysRequired': {
+    'zh-CN': '请填写 WireGuard 服务端密钥对。',
+    'en-US': 'WireGuard server keys are required',
+  },
+  'wireguard.publicKeyRequired': {
+    'zh-CN': '请填写 Peer 公钥。',
+    'en-US': 'Peer public key is required.',
+  },
+  'wireguard.pastePublicKey': {
+    'zh-CN': '请粘贴客户端生成的公钥。',
+    'en-US': 'Paste the public key generated by the client.',
+  },
+  'wireguard.privateKeyRequired': {
+    'zh-CN': '启用订阅需提供对应的 Peer 私钥，或清空订阅 ID。',
+    'en-US': 'Provide the matching peer private key or clear the Sub ID.',
+  },
+  'wireguard.allowedRequired': {
+    'zh-CN': '请填写 Peer 隧道地址。',
+    'en-US': 'Peer tunnel address is required.',
+  },
+  'wireguard.peerMissing': {
+    'zh-CN': '该 Peer 已不存在，请刷新后重试。',
+    'en-US': 'Peer no longer exists. Refresh and try again.',
+  },
   'language.button.en': { 'zh-CN': 'English', 'en-US': 'English' },
   'language.button.zh': { 'zh-CN': '中文', 'en-US': '中文' },
   'language.toggleToEnglish': { 'zh-CN': '切换到 English', 'en-US': 'Switch to English' },

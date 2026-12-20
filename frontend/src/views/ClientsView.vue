@@ -27,6 +27,12 @@
       @close="error = ''"
     />
 
+    <AAlert
+      v-if="rows.some((row) => row.protocol === 'wireguard')"
+      type="info"
+      show-icon
+      :message="translate('wireguard.interruption', appStore.locale)"
+    />
     <div class="status-grid clients-stats">
       <StatusTile
         label="Clients"
@@ -123,7 +129,10 @@
               <ATag :color="record.enabled ? 'green' : 'red'">
                 <span>{{ record.enabled ? 'Enabled' : 'Disabled' }}</span>
               </ATag>
-              <span class="client-online">{{
+              <span v-if="record.protocol === 'wireguard'" class="client-online">{{
+                translate('clients.noStats', appStore.locale)
+              }}</span>
+              <span v-else class="client-online">{{
                 record.online === null
                   ? translate('clients.unknown', appStore.locale)
                   : translateDomText(record.online ? 'Online' : 'Offline', appStore.locale)
@@ -227,6 +236,7 @@ import {
 import PageHeader from '@/components/PageHeader.vue';
 import StatusTile from '@/components/StatusTile.vue';
 import { translate, translateDomText } from '@/i18n/messages';
+import { confirmWireguardChange } from '@/utils/confirmWireguardChange';
 import { protocolSupportsClients } from '@/schemas/protocolRegistry';
 import { useAppStore } from '@/stores/app';
 import type { Inbound, InboundClient } from '@/types/inbound';
@@ -235,7 +245,7 @@ import { formatBytes, formatCount } from '@/utils/format';
 import {
   getClientPrimaryId,
   getInboundClients,
-  parseInboundSettings,
+  setWireguardPeerEnabled,
   stringifyJson,
 } from '@/utils/inboundCompat';
 
@@ -299,14 +309,18 @@ const rows = computed<AggregatedClientRow[]>(() =>
     if (!protocolSupportsClients(inbound.protocol)) {
       return [];
     }
+    // Xray receives no email for a WireGuard peer. Activity belongs to other accounts.
+    const hasEmailStats = inbound.protocol !== 'wireguard';
     const statsByEmail = new Map(inbound.clientStats?.map((item) => [item.email, item]));
     return getInboundClients(inbound).map((client, index) => {
-      const stats = statsByEmail.get(client.email);
+      const stats = hasEmailStats ? statsByEmail.get(client.email) : undefined;
       const credential = getClientPrimaryId(inbound.protocol, client);
       const expiryTime = Number(stats?.expiryTime || client.expiryTime || 0);
       const used = Number(stats?.up || 0) + Number(stats?.down || 0);
       const total = Number(stats?.total ?? client.totalGB ?? 0);
-      const lastOnline = lastOnlineMap.value[client.email] || stats?.lastOnline || 0;
+      const lastOnline = hasEmailStats
+        ? lastOnlineMap.value[client.email] || stats?.lastOnline || 0
+        : 0;
       return {
         key: `${inbound.id}:${credential || client.email || index}`,
         // Ant renders its row key as a DOM attribute. Keep credentials out of that key.
@@ -323,7 +337,7 @@ const rows = computed<AggregatedClientRow[]>(() =>
         enabled: client.enable !== false && (stats?.enable ?? true),
         client: { ...client },
         clientEnabled: client.enable !== false,
-        online: onlineClients.value?.has(client.email) ?? null,
+        online: hasEmailStats ? (onlineClients.value?.has(client.email) ?? null) : null,
         lastOnlineLabel: formatTimestamp(lastOnline),
       };
     });
@@ -470,18 +484,10 @@ async function toggleClient(row: AggregatedClientRow) {
   error.value = '';
   try {
     if (row.protocol === 'wireguard') {
-      const settings = parseInboundSettings(inbound);
-      const peers = Array.isArray(settings.peers) ? settings.peers : [];
-      let matched = false;
-      settings.peers = peers.map((peer) => {
-        if (getClientPrimaryId(row.protocol, peer) !== clientId) {
-          return peer;
-        }
-        matched = true;
-        return { ...peer, enable: enabled };
-      });
-      if (!matched) {
-        throw new Error('Client no longer exists');
+      if (!(await confirmWireguardChange(appStore.locale))) return;
+      const settings = setWireguardPeerEnabled(inbound, clientId, enabled);
+      if (!settings) {
+        throw new Error(translate('wireguard.peerMissing', appStore.locale));
       }
       await updateInbound(
         inbound.id,

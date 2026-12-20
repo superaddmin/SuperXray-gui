@@ -42,6 +42,9 @@ func NewInboundService(inboundRepository database.InboundRepository) *InboundSer
 // across Xray versions before validation or persistence. A rejected legacy
 // field is returned to the caller and the inbound remains untouched.
 func normalizeInboundXrayCompatibility(inbound *model.Inbound) error {
+	if isWireGuardInbound(inbound) {
+		inbound.Protocol = model.WireGuard
+	}
 	settings, stream, _, err := xraycompat.NormalizeInbound(string(inbound.Protocol.XrayProtocol()), inbound.Settings, inbound.StreamSettings)
 	if err != nil {
 		return common.NewError("Xray configuration is incompatible:", err)
@@ -309,6 +312,9 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 	if err := validateInboundProtocolConfig(inbound); err != nil {
 		return inbound, false, err
 	}
+	if err := preflightWireGuardInbound(inbound); err != nil {
+		return inbound, false, err
+	}
 	importedStats := make(map[string]*xray.ClientTraffic, len(inbound.ClientStats))
 	for i := range inbound.ClientStats {
 		stat := &inbound.ClientStats[i]
@@ -569,6 +575,9 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 		oldInbound.Tag = fmt.Sprintf("inbound-%v:%v", inbound.Listen, inbound.Port)
 	}
 
+	if err := preflightWireGuardInbound(oldInbound); err != nil {
+		return inbound, false, err
+	}
 	err = database.GetDB().Transaction(func(tx *gorm.DB) error {
 		if err := s.updateClientTraffics(tx, &previousInbound, inbound); err != nil {
 			return err
@@ -601,6 +610,9 @@ func (s *InboundService) SetInboundEnabled(id int, enabled bool, revision string
 	previous := *current
 	current.Enable = enabled
 	current.QuotaDisabled = false
+	if err := preflightWireGuardInbound(current); err != nil {
+		return current, false, err
+	}
 	if err := s.inbounds().SaveInbound(nil, current); err != nil {
 		return nil, false, err
 	}
@@ -610,8 +622,19 @@ func (s *InboundService) SetInboundEnabled(id int, enabled bool, revision string
 
 // syncRuntimeInbound is called after commit. Any failed RPC schedules a full
 // reconciliation, including a failed removal with no replacement to add.
-func (s *InboundService) syncRuntimeInbound(previous, current *model.Inbound) bool {
-	remove := previous != nil && previous.Enable
+func (s *InboundService) syncRuntimeInbound(previous, current *model.Inbound) (pending bool) {
+	if isWireGuardInbound(previous) || isWireGuardInbound(current) {
+		started := time.Now()
+		defer func() {
+			target := current
+			if target == nil {
+				target = previous
+			}
+			logger.Infof("WireGuard inbound sync id=%d activePeers=%d pending=%t duration=%s",
+				target.Id, activeWireGuardPeerCount(current), pending, time.Since(started))
+		}()
+	}
+	remove := shouldRemoveRuntimeInbound(previous)
 	var payload []byte
 	var added *xray.InboundConfig
 	if current != nil && current.Enable {
@@ -691,7 +714,7 @@ func projectRuntimeInbound(inbound *model.Inbound, stats []xray.ClientTraffic) (
 		normalizeShadowsocksSettingsMap(settings)
 	}
 	key := "clients"
-	if inbound.Protocol == model.WireGuard {
+	if isWireGuardInbound(inbound) {
 		key = "peers"
 	}
 	clients, ok := settings[key].([]any)
@@ -708,7 +731,7 @@ func projectRuntimeInbound(inbound *model.Inbound, stats []xray.ClientTraffic) (
 		if !ok {
 			return nil, fmt.Errorf("%s must contain objects", key)
 		}
-		if enabled, exists := account["enable"]; exists && enabled != true {
+		if !runtimeAccountEnabled(account) {
 			continue
 		}
 		if key == "peers" {
@@ -1977,11 +2000,20 @@ func (s *InboundService) disableInvalidInboundsTracked(tx *gorm.DB, runtimeMutat
 	needRestart := false
 
 	if p := currentXrayProcess(); p != nil {
-		tags, err := s.inbounds().ListInvalidInboundTags(tx, now)
+		listeners, err := s.inbounds().ListInvalidInboundListeners(tx, now)
 		if err != nil {
 			return false, 0, err
 		}
+		var tags []string
+		for i := range listeners {
+			if shouldRemoveRuntimeInbound(&listeners[i]) {
+				tags = append(tags, listeners[i].Tag)
+			}
+		}
 		withXrayAPISyncLock(func() {
+			if len(tags) == 0 {
+				return
+			}
 			if err1 := s.xrayApi.Init(currentXrayAPIPort()); err1 != nil {
 				logger.Debug("Unable to init xray api:", err1)
 				needRestart = true
@@ -2021,6 +2053,9 @@ func (s *InboundService) disableInvalidClientsTracked(tx *gorm.DB, runtimeMutati
 			return false, 0, err
 		}
 		withXrayAPISyncLock(func() {
+			if len(results) == 0 {
+				return
+			}
 			if err1 := s.xrayApi.Init(currentXrayAPIPort()); err1 != nil {
 				logger.Debug("Unable to init xray api:", err1)
 				needRestart = true

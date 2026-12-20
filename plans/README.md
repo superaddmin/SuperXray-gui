@@ -8,7 +8,7 @@
 | 本次维护审计的发现、修复顺序和功能候选 | [2026-12-10 维护审计](maintenance-audit-2026-12-10.md) |
 | UI 与后端演进顺序 | [UI-first 路线图](01-strategy/ui-first-xray-stable-multi-core-roadmap.md) |
 | 多内核设计提案 | [后端架构](02-architecture/backend-multi-core-architecture-plan.md)、[多内核 UI](03-ui-design/multi-core-ui-design-plan.md) |
-| 协议与订阅 | [协议能力补齐](02-architecture/protocol-capability-completion-plan.md)、[Clash/Mihomo 策略设计及实现差异](02-architecture/clash-ai-anti-leak-engine-plan.md) |
+| 协议与订阅 | [协议能力补齐](02-architecture/protocol-capability-completion-plan.md)、[WireGuard 服务端入口加固（第一阶段已实现，待外部验收）](02-architecture/wireguard-inbound-production-hardening-plan.md)、[Clash/Mihomo 策略设计及实现差异](02-architecture/clash-ai-anti-leak-engine-plan.md) |
 | 文档最初的组织方案 | [文档体系规划](00-governance/documentation-system-plan.md) |
 
 ## 阶段记录

@@ -21,12 +21,11 @@ test('clients overview exposes start and stop actions backed by inbound client u
   assert.match(source, /key: 'actions'/);
   assert.match(source, /updateInboundClient/);
   assert.match(source, /updateInbound\(/);
-  assert.match(source, /parseInboundSettings\(inbound\)/);
   assert.match(source, /const clientActionKey = ref\(''\)/);
   assert.match(source, /Boolean\(clientActionKey\.value\)/);
   assert.match(source, /:disabled="Boolean\(clientActionKey\)"/);
   assert.match(source, /\{\s*\.\.\.row\.client,\s*enable: enabled\s*\}/);
-  assert.match(source, /settings\.peers = peers\.map/);
+  assert.match(source, /setWireguardPeerEnabled\(inbound, clientId, enabled\)/);
   assert.match(source, /record\.clientEnabled \? 'action\.stop' : 'action\.start'/);
 });
 

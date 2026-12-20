@@ -81,6 +81,7 @@ export type XrayEditableInboundProtocol =
 export interface InboundSettings {
   clients?: InboundClient[];
   peers?: InboundClient[];
+  address?: string | string[];
   decryption?: string;
   encryption?: string;
   fallbacks?: unknown[];

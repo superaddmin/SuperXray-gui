@@ -213,6 +213,13 @@
     >
       <template v-if="selectedInbound">
         <AAlert v-if="error" class="mb-12" banner type="warning" :message="error" />
+        <AAlert
+          v-if="selectedInbound.protocol === 'wireguard'"
+          class="mb-12"
+          type="info"
+          show-icon
+          :message="translate('wireguard.interruption', appStore.locale)"
+        />
         <div class="drawer-summary">
           <StatusTile
             label="Address"
@@ -236,7 +243,11 @@
           />
         </div>
 
-        <ACard class="work-panel drawer-panel" :bordered="false">
+        <ACard
+          v-if="selectedInbound.protocol !== 'wireguard'"
+          class="work-panel drawer-panel"
+          :bordered="false"
+        >
           <div class="panel-header detail-panel-header">
             <h2>Online / IP Management</h2>
             <AButton :loading="loadingActivity" @click="refreshClientActivity">
@@ -446,6 +457,11 @@
                   </AButton>
                   <AButton
                     :disabled="clientShareDisabled(selectedInbound, record)"
+                    :title="
+                      selectedInbound.protocol === 'wireguard' && !record.privateKey
+                        ? translate('wireguard.shareNeedsKey', appStore.locale)
+                        : undefined
+                    "
                     size="small"
                     @click="previewShareLink(selectedInbound, record)"
                   >
@@ -610,6 +626,31 @@
             <AButton size="small" @click="syncWireguardEditorFromSettings">Sync JSON</AButton>
             <AButton size="small" @click="applyWireguardEditorToSettings">Apply</AButton>
           </template>
+          <AAlert
+            v-if="inboundModalMode === 'edit'"
+            class="mb-12"
+            type="info"
+            show-icon
+            :message="translate('wireguard.interruption', appStore.locale)"
+          />
+          <AFormItem
+            :label="translate('wireguard.interfaceAddress', appStore.locale)"
+            :extra="
+              translate(
+                wireguardEditor.address.trim()
+                  ? 'wireguard.addressHint'
+                  : 'wireguard.manualAddress',
+                appStore.locale,
+              )
+            "
+          >
+            <textarea
+              v-model="wireguardEditor.address"
+              :aria-label="translate('wireguard.interfaceAddress', appStore.locale)"
+              class="json-editor compact-json-editor"
+              spellcheck="false"
+            />
+          </AFormItem>
           <div class="form-grid">
             <AFormItem label="MTU">
               <AInputNumber v-model:value="wireguardEditor.mtu" :min="0" class="full-width" />
@@ -1413,14 +1454,20 @@
           />
         </AFormItem>
         <template v-if="clientEditor.protocol === 'wireguard'">
-          <AFormItem label="Private Key">
+          <AFormItem label="Private Key" :extra="translate('wireguard.keyHint', appStore.locale)">
             <ASpace.Compact class="full-width">
               <AInput v-model:value="clientEditor.privateKey" />
               <AButton @click="generateWireguardClientKeys">Generate</AButton>
             </ASpace.Compact>
+            <AButton type="link" size="small" @click="useWireguardPublicKeyOnly">
+              {{ translate('wireguard.publicOnly', appStore.locale) }}
+            </AButton>
           </AFormItem>
           <AFormItem label="Public Key">
-            <AInput v-model:value="clientEditor.publicKey" />
+            <AInput
+              v-model:value="clientEditor.publicKey"
+              :placeholder="translate('wireguard.pastePublicKey', appStore.locale)"
+            />
           </AFormItem>
           <AFormItem label="Pre Shared Key">
             <ASpace.Compact class="full-width">
@@ -1430,15 +1477,31 @@
               </AButton>
             </ASpace.Compact>
           </AFormItem>
-          <AFormItem label="Allowed IPs">
+          <AAlert
+            v-if="clientModalMode === 'create' && !clientEditor.allowedIPs.trim()"
+            class="mb-12"
+            type="warning"
+            :message="wireguardAddressNotice"
+          />
+          <AFormItem
+            label="Allowed IPs"
+            :extra="translate('wireguard.allowedHint', appStore.locale)"
+          >
             <textarea
               v-model="clientEditor.allowedIPs"
+              aria-label="Allowed IPs"
               class="json-editor compact-json-editor"
               spellcheck="false"
             />
           </AFormItem>
           <AFormItem label="Keep Alive">
-            <AInputNumber v-model:value="clientEditor.keepAlive" :min="0" class="full-width" />
+            <AInputNumber
+              v-model:value="clientEditor.keepAlive"
+              :min="0"
+              :max="65535"
+              :precision="0"
+              class="full-width"
+            />
           </AFormItem>
         </template>
         <div class="form-grid client-form-grid">
@@ -1529,6 +1592,7 @@
             :hint="formatLimit(clientAccessClient.traffic?.total ?? clientAccessClient.totalGB)"
           />
           <StatusTile
+            v-if="selectedInbound?.protocol !== 'wireguard'"
             label="Last Online"
             :value="formatClientLastOnline(clientAccessClient)"
             :hint="clientAccessClient.enable !== false ? 'Enabled' : 'Disabled'"
@@ -1675,6 +1739,7 @@
       width="760px"
       @ok="submitImportInbound"
     >
+      <AAlert v-if="error" class="mb-12" banner type="warning" :message="error" />
       <AAlert
         class="mb-12"
         message="Paste a legacy inbound JSON object. It will be imported through the existing Xray API and data model."
@@ -1767,6 +1832,7 @@ import {
 } from '@/schemas/protocolRegistry';
 import { getRuntimeConfig, hasInjectedRuntimeConfig } from '@/types/runtime';
 import { translate, translateDomText } from '@/i18n/messages';
+import { confirmWireguardChange } from '@/utils/confirmWireguardChange';
 import { useAppStore } from '@/stores/app';
 import type {
   ClientTraffic,
@@ -1781,6 +1847,7 @@ import { bytesToGb, resolveTotalBytes } from '@/utils/trafficQuota';
 import {
   HYSTERIA_QUIC_DEFAULTS,
   SHADOWSOCKS_METHOD_OPTIONS,
+  allocateWireguardPeerAddress,
   applyHysteriaFinalmaskUdpHop,
   applyPanelDefaultTlsCertificate,
   buildClientShareLink,
@@ -1800,6 +1867,7 @@ import {
   getInboundSecurity,
   getShadowsocksMethod,
   hasInboundShareLinks,
+  canShareWireguardPeer,
   isShadowsocks2022Method,
   isSingleUserShadowsocks2022,
   mergeTlsCertificates,
@@ -1809,6 +1877,7 @@ import {
   normalizeWireguardSettings,
   mergeSubscriptionEndpointDefaults,
   normalizeTunSettings,
+  parseConfigJson,
   parseInboundSettings,
   parseInboundSniffingSettings,
   parseInboundStreamSettings,
@@ -1818,6 +1887,7 @@ import {
   resolveXhttpExtraSettings,
   resolveHysteriaUdpHop,
   runClientBatch,
+  setWireguardPeerEnabled,
   separateInboundClients,
   stringifyJson,
   type PanelDefaultTlsCertificate,
@@ -1828,6 +1898,7 @@ import {
   validateShadowsocksMethod,
   validateXhttpSessionSettings,
   validateXhttpFormInput,
+  wireguardPublicOnlyFields,
 } from '@/utils/inboundCompat';
 import {
   normalizeRealityServerSettings,
@@ -1873,6 +1944,7 @@ interface InboundEditorState {
 }
 
 interface WireguardEditorState {
+  address: string;
   mtu: number;
   secretKey: string;
   pubKey: string;
@@ -2152,12 +2224,14 @@ const menuDangerActionKeys = new Set<HeaderActionKey>([
 
 const inboundEditor = reactive<InboundEditorState>(createInboundEditor());
 const wireguardEditor = reactive<WireguardEditorState>(createWireguardEditor());
+let generatedPeerAddress: { publicKey?: string; address?: string } | undefined;
 const tunEditor = reactive<TunEditorState>(createTunEditor());
 const streamEditor = reactive<StreamEditorState>(createStreamEditor());
 let loadedStreamForm = '';
 const inboundClientEditor = reactive<ClientEditorState>(createClientEditor());
 const protectedInboundClients = ref<unknown[]>([]);
 const clientEditor = reactive<ClientEditorState>(createClientEditor());
+let generatedPeerPublicKey = '';
 const bulkClientForm = reactive<BulkClientFormState>(createBulkClientForm());
 
 const editableProtocolOptions = xrayEditableProtocols.map((protocol) => {
@@ -2350,6 +2424,11 @@ const selectedInboundTitle = computed(() => {
   }
   return inbound.remark || inbound.tag || `Inbound ${inbound.id}`;
 });
+const selectedWireguardSettings = computed(() =>
+  selectedInbound.value?.protocol === 'wireguard'
+    ? parseInboundSettings(selectedInbound.value)
+    : null,
+);
 const selectedInboundClientManageable = computed(() =>
   selectedInbound.value ? protocolSupportsClients(selectedInbound.value.protocol) : false,
 );
@@ -2473,10 +2552,23 @@ const clientModalTitle = computed(() =>
   clientModalMode.value === 'create' ? 'Add Client' : 'Edit Client',
 );
 
+const wireguardAddressNotice = computed(() => {
+  const address = clientInbound.value && parseInboundSettings(clientInbound.value).address;
+  return translate(
+    address?.length ? 'wireguard.noFreeAddress' : 'wireguard.manualAddress',
+    appStore.locale,
+  );
+});
+
 function changeInboundProtocol() {
   if (inboundModalMode.value !== 'create') return;
   const protocol = inboundEditor.protocol;
-  inboundEditor.settings = prepareInboundSettingsForEditing('', defaultInboundSettings(protocol));
+  const settings = defaultInboundSettings(protocol);
+  const peer = settings.peers?.[0];
+  generatedPeerAddress = peer
+    ? { publicKey: peer.publicKey, address: peer.allowedIPs?.[0] }
+    : undefined;
+  inboundEditor.settings = prepareInboundSettingsForEditing('', settings);
   inboundEditor.streamSettings = stringifyJson(defaultStreamSettings(protocol));
   Object.assign(inboundClientEditor, createClientEditor(protocol));
   syncWireguardEditorFromSettings();
@@ -2618,6 +2710,7 @@ function openGatewayProxyTemplate(template: GatewayProxyTemplate) {
 }
 
 function openImportInbound() {
+  error.value = '';
   importInboundText.value = JSON.stringify(
     {
       down: 0,
@@ -2758,6 +2851,8 @@ async function submitInbound() {
   error.value = '';
   try {
     if (inboundModalMode.value === 'edit' && inboundEditor.id) {
+      if (payload.protocol === 'wireguard' && !(await confirmWireguardChange(appStore.locale)))
+        return;
       await updateInbound(inboundEditor.id, payload, { notifyOnError: false });
       void message.success('Inbound updated');
     } else {
@@ -2789,6 +2884,7 @@ function formatInboundJson(field: InboundJsonField) {
 
 async function toggleInbound(record: Inbound | Record<string, unknown>, enabled: boolean) {
   const inbound = asInbound(record);
+  if (inbound.protocol === 'wireguard' && !(await confirmWireguardChange(appStore.locale))) return;
   busyInboundId.value = inbound.id;
   error.value = '';
   try {
@@ -2806,7 +2902,10 @@ function confirmDeleteInbound(record: Inbound | Record<string, unknown>) {
   const inbound = asInbound(record);
   AModal.confirm({
     title: `Delete ${inbound.remark || inbound.tag || inbound.id}?`,
-    content: 'This uses the existing Xray inbound delete endpoint.',
+    content:
+      inbound.protocol === 'wireguard'
+        ? translate('wireguard.interruption', appStore.locale)
+        : 'This uses the existing Xray inbound delete endpoint.',
     okButtonProps: { danger: true },
     okText: 'Delete',
     onOk: () => runDeleteInbound(inbound),
@@ -2993,6 +3092,7 @@ function openCreateClient(inbound: Inbound) {
   clientModalMode.value = 'create';
   clientInbound.value = inbound;
   Object.assign(clientEditor, createClientEditor(inbound.protocol, inbound));
+  generatedPeerPublicKey = clientEditor.publicKey;
   clientModalOpen.value = true;
 }
 
@@ -3006,6 +3106,7 @@ function openEditClient(inbound: Inbound | null, record: ClientRow | Record<stri
   }
   const client = stripClientRow(row);
   clientModalMode.value = 'edit';
+  generatedPeerPublicKey = '';
   clientInbound.value = inbound;
   const shadowsocksMethod = getShadowsocksMethod(inbound);
   Object.assign(clientEditor, {
@@ -3039,7 +3140,7 @@ function openEditClient(inbound: Inbound | null, record: ClientRow | Record<stri
     expiryTime: Number(row.traffic?.expiryTime ?? client.expiryTime ?? 0),
     enable: client.enable !== false,
     tgId: Number(client.tgId || 0) || 0,
-    subId: client.subId || randomToken(16),
+    subId: client.subId || (inbound.protocol === 'wireguard' ? '' : randomToken(16)),
     comment: client.comment || '',
     reset: Number(client.reset || 0),
   });
@@ -3114,15 +3215,13 @@ async function toggleClient(
     return;
   }
   if (inbound.protocol === 'wireguard') {
-    await saveWireguardPeer(
-      inbound,
-      {
-        ...stripClientRow(row),
-        enable: enabled,
-      },
-      'edit',
-      clientId,
-    );
+    const settings = setWireguardPeerEnabled(inbound, clientId, enabled);
+    if (!settings) {
+      error.value = translate('wireguard.peerMissing', appStore.locale);
+      return;
+    }
+    if (!(await confirmWireguardChange(appStore.locale))) return;
+    await saveInboundSettings(inbound, settings, 'WireGuard peer saved');
     return;
   }
   busyClientKey.value = row.key;
@@ -3161,7 +3260,10 @@ function confirmDeleteClient(inbound: Inbound | null, record: ClientRow | Record
   }
   AModal.confirm({
     title: `Delete ${row.email || clientId}?`,
-    content: 'This uses the existing Xray client delete endpoint.',
+    content:
+      inbound.protocol === 'wireguard'
+        ? translate('wireguard.interruption', appStore.locale)
+        : 'This uses the existing Xray client delete endpoint.',
     okButtonProps: { danger: true },
     okText: 'Delete',
     onOk: () => runDeleteClient(inbound, row),
@@ -3201,18 +3303,19 @@ async function saveWireguardPeer(
   const primaryId = targetPrimaryId || getClientPrimaryId(inbound.protocol, client);
   const nextClient = {
     email: client.email,
-    privateKey: client.privateKey,
+    comment: client.comment || undefined,
+    privateKey: client.privateKey || undefined,
     publicKey: client.publicKey,
     preSharedKey: client.preSharedKey || undefined,
     allowedIPs: client.allowedIPs || [],
     keepAlive: client.keepAlive || undefined,
     enable: client.enable !== false,
-    subId: client.subId || randomToken(16),
+    subId: client.subId || undefined,
   };
   const index = peers.findIndex((peer) => getClientPrimaryId('wireguard', peer) === primaryId);
   if (mode === 'edit') {
     if (index < 0) {
-      error.value = 'WireGuard peer no longer exists';
+      error.value = translate('wireguard.peerMissing', appStore.locale);
       return false;
     }
     peers[index] = { ...peers[index], ...nextClient };
@@ -3220,6 +3323,7 @@ async function saveWireguardPeer(
     peers.push(nextClient);
   }
   settings.peers = peers;
+  if (!(await confirmWireguardChange(appStore.locale))) return false;
   return saveInboundSettings(inbound, settings, 'WireGuard peer saved');
 }
 
@@ -3231,7 +3335,7 @@ async function deleteWireguardPeer(inbound: Inbound, publicKey: string) {
     return;
   }
   if (nextPeers.length === 0) {
-    error.value = 'WireGuard requires at least one peer';
+    error.value = translate('wireguard.peerRequired', appStore.locale);
     return;
   }
   settings.peers = nextPeers;
@@ -3249,7 +3353,10 @@ function confirmDeleteSelectedClients(inbound: Inbound | null) {
   const rows = [...selectedBatchClientRows.value];
   AModal.confirm({
     title: `Delete ${rows.length} selected clients?`,
-    content: 'This uses the existing Xray inbound update/client delete endpoints.',
+    content:
+      inbound.protocol === 'wireguard'
+        ? translate('wireguard.interruption', appStore.locale)
+        : 'This uses the existing Xray inbound update/client delete endpoints.',
     okButtonProps: { danger: true },
     okText: 'Delete Selected',
     onOk: () => runDeleteSelectedClients(inbound, rows),
@@ -3265,7 +3372,7 @@ async function runDeleteSelectedClients(inbound: Inbound, rows: ClientRow[]) {
       (peer) => !selectedIds.has(getClientPrimaryId('wireguard', peer)),
     );
     if (nextPeers.length === 0) {
-      error.value = 'WireGuard requires at least one peer';
+      error.value = translate('wireguard.peerRequired', appStore.locale);
       return;
     }
     settings.peers = nextPeers;
@@ -3743,6 +3850,7 @@ async function copyGatewayProxyUri(uri: string) {
 }
 
 async function openClientIps(record: ClientRow | Record<string, unknown>) {
+  if (selectedInbound.value?.protocol === 'wireguard') return;
   const row = asClientRow(record);
   if (!row.email) {
     return;
@@ -3763,6 +3871,7 @@ async function openClientIps(record: ClientRow | Record<string, unknown>) {
 }
 
 function confirmClearClientIps(record: ClientRow | Record<string, unknown>) {
+  if (selectedInbound.value?.protocol === 'wireguard') return;
   const row = asClientRow(record);
   if (!row.email) {
     return;
@@ -3793,6 +3902,7 @@ async function runClearClientIps(email: string) {
 
 function createWireguardEditor(): WireguardEditorState {
   return {
+    address: '',
     mtu: 1420,
     secretKey: '',
     pubKey: '',
@@ -3924,6 +4034,7 @@ function createStreamEditor(): StreamEditorState {
 function syncWireguardEditorFromSettings() {
   const settings = parseInboundSettingsText(inboundEditor.settings);
   Object.assign(wireguardEditor, {
+    address: arrayField(settings.address).join('\n'),
     mtu: Number(settings.mtu || 1420),
     secretKey: stringField(settings.secretKey),
     pubKey: stringField(settings.pubKey),
@@ -3972,13 +4083,36 @@ function applyWireguardEditorToSettings(): boolean {
   const text = normalizeJsonEditorText(inboundEditor.settings, 'Settings JSON');
   if (!text) return false;
   const settings = parseInboundSettingsText(text);
+  const addresses = parseListText(wireguardEditor.address);
+  if (addresses.length) settings.address = addresses;
+  else delete settings.address;
   settings.mtu = Math.max(0, Number(wireguardEditor.mtu || 0));
   settings.secretKey = wireguardEditor.secretKey.trim();
   settings.pubKey = wireguardEditor.pubKey.trim();
   settings.noKernelTun = wireguardEditor.noKernelTun;
   if (!Array.isArray(settings.peers) || settings.peers.length === 0) {
-    error.value = 'WireGuard requires at least one peer';
+    error.value = translate('wireguard.peerRequired', appStore.locale);
     return false;
+  }
+  // Follow a custom subnet only for the untouched, auto-generated first peer.
+  const first = settings.peers[0];
+  if (
+    inboundModalMode.value === 'create' &&
+    generatedPeerAddress &&
+    settings.peers.length === 1 &&
+    first?.publicKey === generatedPeerAddress.publicKey &&
+    (generatedPeerAddress.address
+      ? first.allowedIPs?.length === 1 && first.allowedIPs[0] === generatedPeerAddress.address
+      : first.allowedIPs?.length === 0)
+  ) {
+    const next = allocateWireguardPeerAddress({ address: addresses });
+    first.allowedIPs = next ? [next] : [];
+    generatedPeerAddress.address = next;
+    if (!next) {
+      inboundEditor.settings = stringifyJson(settings);
+      error.value = translate('wireguard.enterPeerAddress', appStore.locale);
+      return false;
+    }
   }
   inboundEditor.settings = stringifyJson(settings);
   return true;
@@ -4487,10 +4621,10 @@ function validateInboundEditorSettings(settingsText: string, streamSettingsText:
   }
   if (inboundEditor.protocol === 'wireguard') {
     if (!settings.secretKey || !settings.pubKey) {
-      return 'WireGuard server keys are required';
+      return translate('wireguard.serverKeysRequired', appStore.locale);
     }
     if (!Array.isArray(settings.peers) || settings.peers.length === 0) {
-      return 'WireGuard requires at least one peer';
+      return translate('wireguard.peerRequired', appStore.locale);
     }
   }
   if (stream.security === 'reality') {
@@ -4555,7 +4689,7 @@ function createClientEditor(
 ): ClientEditorState {
   const wireguardPeer =
     protocol === 'wireguard'
-      ? generateWireguardPeer(inbound ? inboundClientCount(inbound) : 0)
+      ? generateWireguardPeer(inbound ? parseInboundSettings(inbound) : {})
       : null;
   return {
     protocol,
@@ -4567,7 +4701,7 @@ function createClientEditor(
     privateKey: wireguardPeer?.privateKey || '',
     publicKey: wireguardPeer?.publicKey || '',
     preSharedKey: '',
-    allowedIPs: (wireguardPeer?.allowedIPs || ['10.0.0.2/32']).join('\n'),
+    allowedIPs: (wireguardPeer?.allowedIPs || []).join('\n'),
     keepAlive: 0,
     email: wireguardPeer?.email || '',
     security: 'auto',
@@ -4597,7 +4731,7 @@ function buildClientPayloadFromEditor(editor: ClientEditorState): InboundClient 
     expiryTime: Number(editor.expiryTime || 0),
     enable: editor.enable,
     tgId: editor.tgId ?? 0,
-    subId: editor.subId.trim() || randomToken(16),
+    subId: editor.subId.trim() || (editor.protocol === 'wireguard' ? undefined : randomToken(16)),
     comment: editor.comment.trim(),
     reset: Math.max(0, Number(editor.reset || 0)),
   };
@@ -4628,14 +4762,13 @@ function buildClientPayloadFromEditor(editor: ClientEditorState): InboundClient 
     delete client.totalGB;
     delete client.expiryTime;
     delete client.tgId;
-    delete client.comment;
     delete client.reset;
   }
   return client;
 }
 
 function validateClientPayload(inbound: Inbound, client: InboundClient): string {
-  if (!client.email) {
+  if (!client.email && inbound.protocol !== 'wireguard') {
     return 'Client email is required';
   }
   if ((inbound.protocol === 'vmess' || inbound.protocol === 'vless') && !client.id) {
@@ -4663,11 +4796,23 @@ function validateClientPayload(inbound: Inbound, client: InboundClient): string 
     return 'Hysteria2 auth is required';
   }
   if (inbound.protocol === 'wireguard') {
-    if (!client.privateKey || !client.publicKey) {
-      return 'WireGuard private key and public key are required';
+    if (!client.publicKey) {
+      return translate('wireguard.publicKeyRequired', appStore.locale);
+    }
+    if (client.subId && !client.privateKey) {
+      return translate('wireguard.privateKeyRequired', appStore.locale);
+    }
+    if (
+      client.subId &&
+      (/^[.]{1,2}$/.test(client.subId) || /[\\/?#%\p{Cc}\p{White_Space}]/u.test(client.subId))
+    ) {
+      return translate('wireguard.invalidSubId', appStore.locale);
+    }
+    if (!client.privateKey && client.publicKey === generatedPeerPublicKey) {
+      return translate('wireguard.pastePublicKey', appStore.locale);
     }
     if (!client.allowedIPs?.length) {
-      return 'WireGuard allowed IPs are required';
+      return translate('wireguard.allowedRequired', appStore.locale);
     }
   }
   return '';
@@ -4675,7 +4820,7 @@ function validateClientPayload(inbound: Inbound, client: InboundClient): string 
 
 function normalizeJsonEditorText(text: string, label: string): string | null {
   try {
-    const parsed = JSON.parse(text) as unknown;
+    const parsed = parseConfigJson(text);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       error.value = `${label} must be a JSON object`;
       return null;
@@ -4693,7 +4838,7 @@ function formatJsonText(text: string, fallback: object): string {
     return stringifyJson(fallback);
   }
   try {
-    return stringifyJson(JSON.parse(text));
+    return stringifyJson(parseConfigJson(text));
   } catch {
     return text;
   }
@@ -4703,7 +4848,7 @@ function prepareInboundSettingsForEditing(text: string, fallback: Record<string,
   let parsed = fallback;
   if (text.trim()) {
     try {
-      const candidate = JSON.parse(text) as unknown;
+      const candidate = parseConfigJson(text);
       if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
         protectedInboundClients.value = [];
         return text;
@@ -4855,7 +5000,12 @@ function clientShareDisabled(
   inbound: Inbound | null,
   row: InboundClient | Record<string, unknown>,
 ): boolean {
-  return !protocolSupportsShareLink(inbound?.protocol || '') || !hasClientPrimaryId(inbound, row);
+  if (!protocolSupportsShareLink(inbound?.protocol || '') || !hasClientPrimaryId(inbound, row))
+    return true;
+  return (
+    !!selectedWireguardSettings.value &&
+    !canShareWireguardPeer(row as InboundClient, selectedWireguardSettings.value)
+  );
 }
 
 function clientSubscriptionDisabled(
@@ -4905,7 +5055,7 @@ function generateClientCredential(
 
 function parseInboundSettingsText(text: string): Record<string, unknown> {
   try {
-    const parsed = JSON.parse(text) as unknown;
+    const parsed = parseConfigJson(text);
     const settings = objectField(parsed);
     return inboundEditor.protocol === 'wireguard' ? normalizeWireguardSettings(settings) : settings;
   } catch {
@@ -5024,8 +5174,16 @@ async function generateSelfSignedTlsCertificate() {
   }
 }
 
+function useWireguardPublicKeyOnly() {
+  Object.assign(
+    clientEditor,
+    wireguardPublicOnlyFields(clientEditor.publicKey, generatedPeerPublicKey),
+  );
+}
+
 function generateWireguardClientKeys() {
   const keypair = generateWireguardKeypair();
+  generatedPeerPublicKey = keypair.publicKey;
   clientEditor.privateKey = keypair.privateKey;
   clientEditor.publicKey = keypair.publicKey;
 }
@@ -5039,7 +5197,9 @@ function asClientRow(record: ClientRow | Record<string, unknown>): ClientRow {
 }
 
 function buildClientRows(inbound: Inbound): ClientRow[] {
-  const statsByEmail = new Map(inbound.clientStats?.map((item) => [item.email, item]));
+  const statsByEmail = new Map(
+    inbound.protocol === 'wireguard' ? [] : inbound.clientStats?.map((item) => [item.email, item]),
+  );
   return getInboundClients(inbound).map((client, index) => {
     const traffic = statsByEmail.get(client.email);
     const primaryId = getClientPrimaryId(inbound.protocol, client);

@@ -62,7 +62,7 @@ type InboundRepository interface {
 	ListDepletedClientGroups(tx *gorm.DB, inboundID int, now int64) ([]DepletedClientGroup, error)
 	DeleteDepletedClientTraffics(tx *gorm.DB, inboundID int, now int64) error
 	ListRenewableClientTraffics(tx *gorm.DB, now int64) ([]*xray.ClientTraffic, error)
-	ListInvalidInboundTags(tx *gorm.DB, now int64) ([]string, error)
+	ListInvalidInboundListeners(tx *gorm.DB, now int64) ([]model.Inbound, error)
 	DisableInvalidInbounds(tx *gorm.DB, now int64) (int64, error)
 	ListInvalidClientTrafficTargets(tx *gorm.DB, now int64) ([]ClientTrafficTarget, error)
 	DisableInvalidClientTraffics(tx *gorm.DB, now int64) (int64, error)
@@ -496,18 +496,18 @@ func (r *GormInboundRepository) ListRenewableClientTraffics(tx *gorm.DB, now int
 	return traffics, nil
 }
 
-func (r *GormInboundRepository) ListInvalidInboundTags(tx *gorm.DB, now int64) ([]string, error) {
-	tags := make([]string, 0)
+func (r *GormInboundRepository) ListInvalidInboundListeners(tx *gorm.DB, now int64) ([]model.Inbound, error) {
+	var listeners []model.Inbound
 	if tx == nil {
 		tx = r.db
 	}
 	if err := tx.Table("inbounds").
-		Select("inbounds.tag").
+		Select("tag", "enable", "protocol", "settings").
 		Where("((total > 0 and up + down >= total) or (expiry_time > 0 and expiry_time <= ?)) and enable = ?", now, true).
-		Scan(&tags).Error; err != nil {
+		Scan(&listeners).Error; err != nil {
 		return nil, err
 	}
-	return tags, nil
+	return listeners, nil
 }
 
 func (r *GormInboundRepository) DisableInvalidInbounds(tx *gorm.DB, now int64) (int64, error) {

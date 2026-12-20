@@ -16,6 +16,17 @@ func validateInboundProtocolConfig(inbound *model.Inbound) error {
 	if inbound == nil {
 		return fmt.Errorf("inbound is nil")
 	}
+	if inbound.Protocol == model.WireGuard {
+		normalized, err := validateWireGuardSettings(inbound.Settings)
+		if err != nil {
+			return err
+		}
+		if err := validateInboundProtocolClients(inbound.Protocol, "", inbound.StreamSettings, nil); err != nil {
+			return err
+		}
+		inbound.Settings = normalized
+		return nil
+	}
 
 	clients, err := parseInboundClients(inbound.Settings)
 	if err != nil {

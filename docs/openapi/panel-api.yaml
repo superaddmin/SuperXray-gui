@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: SuperXray Panel API
-  version: 3.8.1
+  version: 3.9.0
   x-source-audit-date: '2026-10-23'
   description: |
     Machine-readable contract for the Vue panel API implemented by the local Go/Gin backend.
@@ -142,7 +142,7 @@ paths:
           csrfToken: []
       responses:
         '200':
-          $ref: '#/components/responses/LegacyMsg'
+          $ref: '#/components/responses/InboundWrite'
         '403':
           $ref: '#/components/responses/ForbiddenCSRF'
         '404':
@@ -159,7 +159,7 @@ paths:
           csrfToken: []
       responses:
         '200':
-          $ref: '#/components/responses/LegacyMsg'
+          $ref: '#/components/responses/InboundWrite'
         '403':
           $ref: '#/components/responses/ForbiddenCSRF'
         '404':
@@ -178,7 +178,7 @@ paths:
           csrfToken: []
       responses:
         '200':
-          $ref: '#/components/responses/LegacyMsg'
+          $ref: '#/components/responses/InboundWrite'
         '403':
           $ref: '#/components/responses/ForbiddenCSRF'
         '404':
@@ -390,7 +390,7 @@ paths:
           csrfToken: []
       responses:
         '200':
-          $ref: '#/components/responses/LegacyMsg'
+          $ref: '#/components/responses/InboundWrite'
         '403':
           $ref: '#/components/responses/ForbiddenCSRF'
         '404':
@@ -467,6 +467,7 @@ paths:
     get:
       tags: [Server]
       summary: Get cached panel, host, network, and Xray runtime status.
+      description: The optional obj.xrayRestartPending boolean combines unapplied template changes and pending runtime restarts. It is a cached global indication, not a per-request result.
       operationId: getServerStatus
       security:
         - cookieAuth: []
@@ -1546,6 +1547,18 @@ components:
                 type: string
                 description: Optional serialized outbound array for dialerProxy resolution.
   responses:
+    InboundWrite:
+      description: Legacy response. WireGuard writes validate key pairs and peer routes. Active candidates are checked before persistence.
+      headers:
+        X-Xray-Sync:
+          description: On success, synced means no restart requested by this operation (including no active listener). Pending means saved with a restart requested. Neither proves client connectivity.
+          schema:
+            type: string
+            enum: [synced, pending]
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/LegacyResponse'
     LegacyMsg:
       description: Legacy JSON response envelope used by web/entity.Msg.
       content:

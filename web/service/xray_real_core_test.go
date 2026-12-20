@@ -46,6 +46,17 @@ func isolatedRealCore(t *testing.T) {
 	t.Setenv("XUI_LOG_FOLDER", t.TempDir())
 }
 
+type repeatRestartOnTemplateRead struct {
+	database.SettingRepository
+}
+
+func (repo repeatRestartOnTemplateRead) Get(key string) (*model.Setting, error) {
+	if key == "xrayTemplateConfig" {
+		isNeedXrayRestart.Store(true)
+	}
+	return repo.SettingRepository.Get(key)
+}
+
 func TestRealXrayRestartPreservesWorkingRuntime(t *testing.T) {
 	isolatedRealCore(t)
 	setupInboundServiceTestDB(t)
@@ -89,8 +100,13 @@ func TestRealXrayRestartPreservesWorkingRuntime(t *testing.T) {
 		}
 	}
 	assertState(t, "pending")
+	previousPending := isNeedXrayRestart.Swap(true)
+	t.Cleanup(func() { isNeedXrayRestart.Store(previousPending) })
 	if err := service.RestartXray(true); err != nil {
 		t.Fatalf("start baseline core: %v", err)
+	}
+	if IsXrayTemplateRestartPending() {
+		t.Fatal("manual start left an already applied request for the next automatic restart")
 	}
 	assertState(t, "applied")
 	t.Run("editor_format_and_test_url_do_not_require_a_restart", func(t *testing.T) {
@@ -110,6 +126,21 @@ func TestRealXrayRestartPreservesWorkingRuntime(t *testing.T) {
 		}
 	})
 	baseline := currentXrayProcess()
+	if err := service.RecoverCrashedXray(); err != nil || currentXrayProcess() != baseline {
+		t.Fatalf("stale health check restarted a recovered process: %v", err)
+	}
+	if err := service.RestartXrayIfNeeded(); err != nil || currentXrayProcess() != baseline {
+		t.Fatalf("scheduled check repeated the manual restart: %v", err)
+	}
+	service.settingService.settingRepository = repeatRestartOnTemplateRead{service.settingService.settings()}
+	if err := service.RestartXray(true); err != nil || !isNeedXrayRestart.Load() {
+		t.Fatalf("restart lost a new request made during template loading: %v", err)
+	}
+	service.settingService.settingRepository = nil
+	if err := service.RestartXrayIfNeeded(); err != nil || isNeedXrayRestart.Load() {
+		t.Fatalf("scheduled restart did not apply the new request: %v", err)
+	}
+	baseline = currentXrayProcess()
 	baselineJSON, err := os.ReadFile(xray.GetConfigPath())
 	if err != nil {
 		t.Fatal(err)

@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   HYSTERIA_QUIC_DEFAULTS,
+  allocateWireguardPeerAddress,
   applyPanelDefaultTlsCertificate,
   applyHysteriaFinalmaskUdpHop,
   buildClientSubscriptionLinks,
@@ -10,6 +11,7 @@ import {
   defaultInboundSettings,
   defaultStreamSettings,
   generateBulkClientProfiles,
+  getInboundClients,
   hasInboundShareLinks,
   mergeTlsCertificates,
   mergeXhttpSettings,
@@ -18,6 +20,8 @@ import {
   normalizeInboundStreamCompatibility,
   normalizeTunSettings,
   normalizeWireguardSettings,
+  setWireguardPeerEnabled,
+  stringifyJson,
   restoreInboundClients,
   resolveXhttpHost,
   resolveXhttpExtraSettings,
@@ -30,6 +34,7 @@ import {
   validateXhttpFormInput,
   validateXhttpSessionSettings,
   validateTunSettings,
+  wireguardPublicOnlyFields,
 } from '../src/utils/inboundCompat.ts';
 import { protocolSupportsShareLink } from '../src/schemas/protocolRegistry.ts';
 
@@ -127,6 +132,110 @@ test('26.10.10 finalmask conversion is idempotent and keeps unknown masks', () =
     settings: { mode: 'intervalRemote', remotePorts: '20000-30000', interval: '5-10' },
   });
   assert.deepEqual(udp[0], { type: 'custom', settings: { keep: true } });
+});
+
+test('WireGuard public-only mode clears generated keys but preserves pasted and existing public keys', () => {
+  const cleared = { publicKey: '', privateKey: '', subId: '' };
+  assert.deepEqual(wireguardPublicOnlyFields(' generated ', 'generated'), cleared);
+  assert.deepEqual(wireguardPublicOnlyFields('pasted', 'generated'), {
+    ...cleared,
+    publicKey: 'pasted',
+  });
+  assert.deepEqual(wireguardPublicOnlyFields('existing', ''), {
+    ...cleared,
+    publicKey: 'existing',
+  });
+});
+
+test('WireGuard peer editing never substitutes a public key for a missing email', () => {
+  const settings = JSON.stringify({
+    peers: [{ publicKey: 'peer-a' }, { publicKey: 'peer-b', email: '' }],
+  });
+  const peers = getInboundClients({ protocol: 'wireguard', settings });
+  assert.deepEqual(
+    peers.map((peer) => peer.email),
+    ['', ''],
+  );
+  assert.deepEqual(
+    peers.map((peer) => peer.publicKey),
+    ['peer-a', 'peer-b'],
+  );
+});
+
+test('WireGuard peer toggle preserves exact vendor numbers and numeric strings', () => {
+  const inbound = {
+    settings:
+      '{"vendor":[9007199254740993,"9007199254740993"],"peers":[{"publicKey":"one","enable":true,"vendor":-9223372036854775807},{"publicKey":"two","enable":true}]}',
+  };
+  assert.equal(setWireguardPeerEnabled(inbound, 'missing', false), null);
+  const settings = setWireguardPeerEnabled(inbound, 'one', false);
+  assert.deepEqual(
+    settings?.peers?.map((peer) => peer.enable),
+    [false, true],
+  );
+  const saved = stringifyJson(settings);
+  assert.match(saved, /\[\s*9007199254740993,\s*"9007199254740993"/);
+  assert.match(saved, /"vendor": -9223372036854775807/);
+  assert.match(saved, /"enable": false/);
+});
+
+test('WireGuard defaults use the interface subnet and reuse gaps after deletion', () => {
+  const settings = defaultInboundSettings('wireguard');
+  assert.deepEqual(settings.address, ['10.66.66.1/24']);
+  assert.deepEqual(settings.peers?.[0].allowedIPs, ['10.66.66.2/32']);
+  assert.equal(allocateWireguardPeerAddress(settings), '10.66.66.3/32');
+  settings.peers = [{ email: 'b', allowedIPs: ['10.66.66.3/32'] }];
+  assert.equal(allocateWireguardPeerAddress(settings), '10.66.66.2/32');
+});
+
+test('WireGuard allocation reserves disabled peers, extra routes and server addresses', () => {
+  const settings = {
+    address: ['fd42::1/64', '10.0.0.1/24', '10.0.0.4'],
+    peers: [
+      { email: 'a', enable: false, allowedIPs: ['10.0.0.2', '10.0.0.3/32'] },
+      { email: 'b', allowedIPs: ['10.0.0.5/32', '10.0.0.8/29'] },
+    ],
+  };
+  assert.equal(allocateWireguardPeerAddress(settings), '10.0.0.6/32');
+  settings.peers[1].allowedIPs.push('10.0.0.6/31');
+  assert.equal(allocateWireguardPeerAddress(settings), '10.0.0.16/32');
+});
+
+test('WireGuard allocation wraps, skips broadcasts and falls back to another subnet', () => {
+  const address = ['10.0.0.2/30'];
+  const peers = [{ email: 'a', allowedIPs: ['10.0.0.1/32'] }];
+  assert.equal(allocateWireguardPeerAddress({ address }), '10.0.0.1/32');
+  assert.equal(allocateWireguardPeerAddress({ address, peers }), '');
+  assert.equal(
+    allocateWireguardPeerAddress({ address: [...address, '10.0.0.5/30'], peers }),
+    '10.0.0.6/32',
+  );
+  assert.equal(
+    allocateWireguardPeerAddress({ address: [...address, 'fd42::1/64'], peers }),
+    'fd42::2/128',
+  );
+});
+
+test('WireGuard IPv6 allocation skips entire covered ranges and has no broadcast', () => {
+  const peers = [{ email: 'a', allowedIPs: ['fd42::2/128', 'fd42::/65'] }];
+  assert.equal(
+    allocateWireguardPeerAddress({ address: ['fd42::1/64'], peers }),
+    'fd42::8000:0:0:0/128',
+  );
+  assert.equal(allocateWireguardPeerAddress({ address: ['fd42::2/126'] }), 'fd42::3/128');
+});
+
+test('WireGuard legacy, invalid, host-only and tiny subnets require manual input', () => {
+  for (const address of [undefined, [], ['bad'], ['10.1.1.1'], ['10.1.1.1/31'], ['fd42::1/127']]) {
+    assert.equal(allocateWireguardPeerAddress({ address }), '');
+  }
+  assert.equal(
+    allocateWireguardPeerAddress({
+      address: ['10.1.1.1/24'],
+      peers: [{ email: 'old', allowedIPs: ['invalid'] }],
+    }),
+    '',
+  );
 });
 
 test('26.10.10 WireGuard drops removed workers while preserving extension fields', () => {

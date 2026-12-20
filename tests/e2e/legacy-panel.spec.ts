@@ -5,6 +5,7 @@ import {
   type Locator,
   type Page,
 } from "@playwright/test";
+import { confirmPeerUpdate, unusedLoopbackUdpPort, wireguardKeyPair } from "./wireguard";
 
 const requiredEnv = [
   "SUPERXRAY_E2E_BASE_URL",
@@ -16,12 +17,6 @@ const missingEnv = requiredEnv.filter((key) =>
   isUnsetOrPlaceholder(process.env[key]),
 );
 
-const wireguardTestServerPrivate =
-  "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=";
-const wireguardTestServerPublic =
-  "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo1Njc4OTA=";
-const wireguardTestPeerPrivate = "YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXoxMjM0NTY=";
-const wireguardTestPeerPublic = "emFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6MTIzNDU=";
 const csrfTokens = new WeakMap<Page, string>();
 
 test.skip(
@@ -141,7 +136,7 @@ async function fillFormItemInput(
 ) {
   await dialog
     .locator(".ant-form-item")
-    .filter({ hasText: label })
+    .filter({ has: dialog.page().locator(".ant-form-item-label").filter({ hasText: label }) })
     .locator("input")
     .first()
     .fill(value);
@@ -1135,6 +1130,69 @@ test.describe("new Vue UI and API baseline", () => {
     }
   });
 
+  test("WireGuard allocates and reclaims addresses on an enabled inbound", async ({ page }) => {
+    test.skip(
+      process.env.SUPERXRAY_E2E_MUTATION !== "1",
+      "Set SUPERXRAY_E2E_MUTATION=1 on an isolated panel with a running core",
+    );
+    await login(page);
+    await openNewUiInbounds(page);
+    const stamp = Date.now();
+    const remark = `e2e-wireguard-address-${stamp}`;
+    const middle = `e2e-middle-${stamp}@example.invalid`;
+    const last = `e2e-last-${stamp}@example.invalid`;
+    const replacement = `e2e-replacement-${stamp}@example.invalid`;
+    await page.getByRole("button", { name: /New Inbound/ }).click();
+    const dialog = page.getByRole("dialog", { name: "New Inbound" });
+    await selectFormItemOption(page, dialog, "Protocol", "WireGuard");
+    await expect(dialog.getByLabel("Interface Address")).toHaveValue("10.66.66.1/24");
+    await dialog.getByLabel("Interface Address").fill("192.168.7.1");
+    await dialog.getByRole("button", { name: "OK" }).click();
+    await expect(dialog.getByText(/Enter a peer address in Settings JSON/)).toBeVisible();
+    await dialog.getByLabel("Interface Address").fill("10.66.66.1/24");
+    await fillFormItemInput(dialog, "Remark", remark);
+    await fillFormItemInput(dialog, "Listen", "127.0.0.1");
+    await fillFormItemInput(dialog, "Port", String(await unusedLoopbackUdpPort()));
+    await setFormItemSwitch(dialog, "Enable", true);
+    const [created] = await Promise.all([
+      page.waitForResponse((response) =>
+        response.url().endsWith("/panel/api/inbounds/add") &&
+        response.request().method() === "POST",
+      ),
+      dialog.getByRole("button", { name: "OK" }).click(),
+    ]);
+    const inboundId = (await expectJsonSuccess(created)).obj.id;
+    try {
+      expect(await created.headerValue("X-Xray-Sync")).toBe("synced");
+      const readPeers = async () => apiSettingsArray(await getAPIInbound(page, inboundId), "peers");
+      const original = await readPeers();
+      expect(original.map((peer) => peer.allowedIPs)).toEqual([["10.66.66.2/32"]]);
+      const drawer = await openNewUiInboundDetail(page, remark);
+      const addPeer = async (email: string, ip: string) => {
+        await drawer.getByRole("button", { name: /Add Client$/ }).click();
+        const peerDialog = page.getByRole("dialog", { name: "Add Client", exact: true });
+        await expect(peerDialog.getByLabel("Allowed IPs")).toHaveValue(ip);
+        await fillFormItemInput(peerDialog, "Email", email);
+        await peerDialog.getByRole("button", { name: "OK" }).click();
+        await confirmPeerUpdate(page, inboundId);
+        await expect(newUiDrawerClientRow(drawer, email)).toBeVisible();
+      };
+      await addPeer(middle, "10.66.66.3/32");
+      await addPeer(last, "10.66.66.4/32");
+      const middleRow = newUiDrawerClientRow(drawer, middle);
+      await middleRow.getByRole("button", { name: "Delete" }).click();
+      await confirmPeerUpdate(page, inboundId, "Delete");
+      await expect(middleRow).toBeHidden();
+      await addPeer(replacement, "10.66.66.3/32");
+      const peers = await readPeers();
+      expect(peers.map(({ email }) => email).sort()).toEqual([original[0].email, last, replacement].sort());
+      expect(peers.find((peer) => peer.email === last)?.allowedIPs).toEqual(["10.66.66.4/32"]);
+      expect(peers.find((peer) => peer.email === replacement)?.allowedIPs).toEqual(["10.66.66.3/32"]);
+    } finally {
+      await postForm(page, `panel/api/inbounds/del/${inboundId}`, {});
+    }
+  });
+
   test("new Vue settings UI can read subscription settings saved from the new Vue UI", async ({
     page,
   }) => {
@@ -1259,6 +1317,8 @@ test.describe("new Vue UI and API baseline", () => {
       });
       vlessInboundId = vlessAdded.obj.id;
 
+      const server = wireguardKeyPair();
+      const originalPeer = wireguardKeyPair();
       const wireguardAdded = await postForm(page, "panel/api/inbounds/add", {
         up: 0,
         down: 0,
@@ -1273,12 +1333,11 @@ test.describe("new Vue UI and API baseline", () => {
         protocol: "wireguard",
         settings: JSON.stringify({
           mtu: 1420,
-          secretKey: wireguardTestServerPrivate,
-          pubKey: wireguardTestServerPublic,
+          secretKey: server.privateKey,
+          pubKey: server.publicKey,
           peers: [
             {
-              privateKey: wireguardTestPeerPrivate,
-              publicKey: wireguardTestPeerPublic,
+              ...originalPeer,
               allowedIPs: ["10.0.0.2/32"],
               keepAlive: 0,
               email: wireguardOriginalEmail,
@@ -1361,17 +1420,14 @@ test.describe("new Vue UI and API baseline", () => {
       await fillFormItemInput(peerDialog, "Email", wireguardEditedEmail);
       await fillFormItemTextarea(peerDialog, "Allowed IPs", "10.0.0.42/32");
       await fillFormItemInput(peerDialog, "Keep Alive", "15");
+      await fillFormItemInput(peerDialog, "Comment", "edited peer note");
+      await fillFormItemInput(peerDialog, "Sub ID", "one/two");
+      await peerDialog.getByRole("button", { name: "OK" }).click();
+      await expect(peerDialog.getByText(/single URL path segment/)).toBeVisible();
       await fillFormItemInput(peerDialog, "Sub ID", wireguardEditedSubId);
       await setFormItemSwitch(peerDialog, "Enable", false);
-      const updatePeerPromise = page.waitForResponse(
-        (response) =>
-          response
-            .url()
-            .includes(`/panel/api/inbounds/update/${wireguardId}`) &&
-          response.request().method() === "POST",
-      );
       await peerDialog.getByRole("button", { name: "OK" }).click();
-      await expectJsonSuccess(await updatePeerPromise);
+      await confirmPeerUpdate(page, wireguardId);
 
       await waitForNewUIInbounds(page, [
         {
@@ -1407,8 +1463,9 @@ test.describe("new Vue UI and API baseline", () => {
       expect(wireguardAPIInbound.remark).toBe(wireguardRemark);
       const peers = apiSettingsArray(wireguardAPIInbound, "peers");
       const peer = peers.find((item) => item.email === wireguardEditedEmail);
-      expect(peer?.publicKey).toBe(wireguardTestPeerPublic);
+      expect(peer?.publicKey).toBe(originalPeer.publicKey);
       expect(peer?.allowedIPs).toEqual(["10.0.0.42/32"]);
+      expect(peer?.comment).toBe("edited peer note");
       expect(peer?.keepAlive).toBe(15);
       expect(peer?.subId).toBe(wireguardEditedSubId);
       expect(peer?.enable).toBe(false);
@@ -1720,6 +1777,7 @@ test.describe("new Vue UI and API baseline", () => {
     await login(page);
 
     const stamp = Date.now();
+    const server = wireguardKeyPair();
     const createdInboundIds: number[] = [];
     const protocols = [
       {
@@ -1829,12 +1887,11 @@ test.describe("new Vue UI and API baseline", () => {
         remark: `e2e-disabled-wireguard-${stamp}`,
         settings: {
           mtu: 1420,
-          secretKey: wireguardTestServerPrivate,
-          pubKey: wireguardTestServerPublic,
+          secretKey: server.privateKey,
+          pubKey: server.publicKey,
           peers: [
             {
-              privateKey: wireguardTestPeerPrivate,
-              publicKey: wireguardTestPeerPublic,
+              ...wireguardKeyPair(),
               allowedIPs: ["10.0.0.2/32"],
               keepAlive: 0,
               email: `e2e-wg-${stamp}@example.invalid`,

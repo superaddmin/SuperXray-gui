@@ -6,6 +6,7 @@ interface ResourceUsage {
 }
 
 export interface ServerStatus {
+  xrayRestartPending?: boolean;
   cpu: number;
   cpuCores: number;
   logicalPro: number;

@@ -1,3 +1,5 @@
+import { isSafeNumber, LosslessNumber, parse, stringify } from 'lossless-json';
+
 import type {
   Inbound,
   InboundClient,
@@ -1209,8 +1211,14 @@ export function defaultSniffingSettings(): InboundSniffingSettings {
   };
 }
 
+// Unknown extension fields must survive a read/edit/write even outside the
+// range of a JavaScript number. Keep ordinary form values as native numbers.
+export function parseConfigJson(text: string): unknown {
+  return parse(text, null, (raw) => (isSafeNumber(raw) ? Number(raw) : new LosslessNumber(raw)));
+}
+
 export function stringifyJson(value: unknown): string {
-  return JSON.stringify(value, null, 2);
+  return stringify(value, null, 2) ?? '';
 }
 
 function defaultProxyAccount(): { user: string; pass: string; subId: string } {
@@ -1226,7 +1234,7 @@ function parseJsonObject<T extends object>(text: string, fallback: T): T {
     return fallback;
   }
   try {
-    const parsed = JSON.parse(text) as unknown;
+    const parsed = parseConfigJson(text);
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       return parsed as T;
     }
@@ -1335,6 +1343,23 @@ export function buildClientShareLink(
   return '';
 }
 
+export function setWireguardPeerEnabled(
+  inbound: Pick<Inbound, 'settings'>,
+  publicKey: string,
+  enabled: boolean,
+) {
+  const settings = parseInboundSettings(inbound);
+  if (!Array.isArray(settings.peers)) return null;
+  const peer = settings.peers.find((entry) => getClientPrimaryId('wireguard', entry) === publicKey);
+  if (!peer || !publicKey) return null;
+  peer.enable = enabled;
+  return settings;
+}
+
+export function canShareWireguardPeer(client: InboundClient, settings: InboundSettings): boolean {
+  return !!(client.privateKey && (settings.pubKey || settings.secretKey));
+}
+
 export function hasInboundShareLinks(inbound: Inbound): boolean {
   const settings = parseInboundSettings(inbound);
   if (inbound.protocol === 'http' || inbound.protocol === 'mixed') {
@@ -1352,8 +1377,7 @@ export function hasInboundShareLinks(inbound: Inbound): boolean {
   }
   return getInboundClients(inbound, settings).some((client) => {
     if (!getClientPrimaryId(inbound.protocol, client)) return false;
-    if (inbound.protocol === 'wireguard')
-      return !!(client.privateKey && (settings.pubKey || settings.secretKey));
+    if (inbound.protocol === 'wireguard') return canShareWireguardPeer(client, settings);
     if (inbound.protocol === 'shadowsocks') return !!client.password;
     return ['vmess', 'vless', 'trojan', 'hysteria', 'hysteria2'].includes(inbound.protocol);
   });
@@ -1973,22 +1997,95 @@ function appendRealityParams(params: URLSearchParams, stream: InboundStreamSetti
 
 function defaultWireguardSettings(): InboundSettings {
   const server = generateWireguardKeypair();
+  const address = ['10.66.66.1/24'];
   return {
     mtu: 1420,
     secretKey: server.privateKey,
     pubKey: server.publicKey,
-    peers: [generateWireguardPeer(0)],
+    address,
+    peers: [generateWireguardPeer({ address })],
     noKernelTun: false,
   };
 }
 
-export function generateWireguardPeer(index = 0): InboundClient {
+interface WireguardRange {
+  bits: number;
+  address: bigint;
+  first: bigint;
+  last: bigint;
+}
+
+function wireguardRange(text: string): WireguardRange | null {
+  if (typeof text !== 'string') return null;
+  const value = text.trim();
+  if (value.includes('/') ? !isValidIpPrefix(value) : !isValidIpAddress(value)) return null;
+  const [ip, prefix] = value.split('/');
+  const bits = ip.includes(':') ? 128 : 32;
+  let address: bigint;
+  if (bits === 32) {
+    address = ip.split('.').reduce((n, byte) => (n << 8n) + BigInt(byte), 0n);
+  } else {
+    // Use the browser's IPv6 parser for embedded IPv4 and compressed groups.
+    const normalized = new URL('http://[' + ip + ']').hostname.slice(1, -1);
+    const [left, right] = normalized.split('::').map((half) => (half ? half.split(':') : []));
+    const groups = right
+      ? [...left, ...Array(8 - left.length - right.length).fill('0'), ...right]
+      : left;
+    address = groups.reduce((n, group) => (n << 16n) + BigInt('0x' + group), 0n);
+  }
+  const hostMask = (1n << BigInt(bits - Number(prefix ?? bits))) - 1n;
+  return { bits, address, first: address & ~hostMask, last: address | hostMask };
+}
+
+function wireguardHost(address: bigint, bits: number): string {
+  if (bits === 32) {
+    return [24n, 16n, 8n, 0n].map((shift) => (address >> shift) & 255n).join('.') + '/32';
+  }
+  const groups = address.toString(16).padStart(32, '0').match(/.{4}/g);
+  return new URL('http://[' + groups?.join(':') + ']').hostname.slice(1, -1) + '/128';
+}
+
+// Jump over whole occupied ranges, including extra routes and disabled peers.
+// A large IPv6 allocation must never walk each address in a covered prefix.
+export function allocateWireguardPeerAddress(settings: InboundSettings): string {
+  if (!Array.isArray(settings.address) || !settings.address.length) return '';
+  const servers = settings.address.map(wireguardRange);
+  const occupied = (Array.isArray(settings.peers) ? settings.peers : [])
+    .flatMap((peer) => peer?.allowedIPs ?? [])
+    .map(wireguardRange);
+  if (servers.includes(null) || occupied.includes(null)) return '';
+  const pools = servers.filter((range) => range !== null).sort((a, b) => a.bits - b.bits);
+  const reserved = [
+    ...occupied.filter((range) => range !== null),
+    ...pools.map(({ bits, address }) => ({ bits, first: address, last: address })),
+  ].sort((a, b) => (a.first < b.first ? -1 : a.first > b.first ? 1 : 0));
+
+  for (const { bits, first, last, address } of pools) {
+    if (address === 0n || last - first < 3n) continue;
+    const end = bits === 32 ? last - 1n : last;
+    for (const [start, stop] of [
+      [address + 1n, end],
+      [first + 1n, address - 1n],
+    ]) {
+      let next = start;
+      for (const range of reserved) {
+        if (range.first > next || next > stop) break;
+        if (range.bits === bits && range.last >= next) next = range.last + 1n;
+      }
+      if (next <= stop) return wireguardHost(next, bits);
+    }
+  }
+  return '';
+}
+
+export function generateWireguardPeer(settings: InboundSettings): InboundClient {
   const keypair = generateWireguardKeypair();
+  const address = allocateWireguardPeerAddress(settings);
   return {
     email: `wg-${randomLowerToken(8)}`,
     privateKey: keypair.privateKey,
     publicKey: keypair.publicKey,
-    allowedIPs: [`10.0.0.${index + 2}/32`],
+    allowedIPs: address ? [address] : [],
     keepAlive: 0,
     enable: true,
     subId: randomLowerToken(16),
@@ -2038,10 +2135,18 @@ function randomBytes(length: number): Uint8Array {
   return bytes;
 }
 
+export function wireguardPublicOnlyFields(publicKey: string, generatedPublicKey: string) {
+  return {
+    publicKey: publicKey.trim() === generatedPublicKey ? '' : publicKey.trim(),
+    privateKey: '',
+    subId: '',
+  };
+}
+
 function defaultWireguardPeerFromValue(value: InboundClient): InboundClient {
   return {
     ...value,
-    email: value.email || value.publicKey || 'wireguard-peer',
+    email: value.email || '',
     allowedIPs: Array.isArray(value.allowedIPs) ? value.allowedIPs : [],
     enable: value.enable !== false,
   };

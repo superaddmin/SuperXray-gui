@@ -514,6 +514,28 @@
         },
         "description": "CSRF validation failed for a state-changing request."
       },
+      "InboundWrite": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/LegacyResponse"
+            }
+          }
+        },
+        "description": "Legacy response. WireGuard writes validate key pairs and peer routes. Active candidates are checked before persistence.",
+        "headers": {
+          "X-Xray-Sync": {
+            "description": "On success, synced means no restart requested by this operation (including no active listener). Pending means saved with a restart requested. Neither proves client connectivity.",
+            "schema": {
+              "enum": [
+                "synced",
+                "pending"
+              ],
+              "type": "string"
+            }
+          }
+        }
+      },
       "LegacyMsg": {
         "content": {
           "application/json": {
@@ -1115,7 +1137,7 @@
   "info": {
     "description": "Machine-readable contract for the Vue panel API implemented by the local Go/Gin backend.\nRuntime deployments may prepend the configured webBasePath before these paths.\nThe legacy response envelope is web/entity.Msg: success, msg, obj.\nBusiness failures generally use HTTP 200 with success=false; callers must inspect the envelope.\nForwarded scheme and client IP are accepted only from SUPERXRAY_TRUSTED_PROXY_CIDRS.\n",
     "title": "SuperXray Panel API",
-    "version": "3.8.1",
+    "version": "3.9.0",
     "x-source-audit-date": "2026-10-23"
   },
   "openapi": "3.1.0",
@@ -1549,7 +1571,7 @@
         },
         "responses": {
           "200": {
-            "$ref": "#/components/responses/LegacyMsg"
+            "$ref": "#/components/responses/InboundWrite"
           },
           "403": {
             "$ref": "#/components/responses/ForbiddenCSRF"
@@ -1671,7 +1693,7 @@
         ],
         "responses": {
           "200": {
-            "$ref": "#/components/responses/LegacyMsg"
+            "$ref": "#/components/responses/InboundWrite"
           },
           "403": {
             "$ref": "#/components/responses/ForbiddenCSRF"
@@ -1812,7 +1834,7 @@
         },
         "responses": {
           "200": {
-            "$ref": "#/components/responses/LegacyMsg"
+            "$ref": "#/components/responses/InboundWrite"
           },
           "403": {
             "$ref": "#/components/responses/ForbiddenCSRF"
@@ -2030,7 +2052,7 @@
         },
         "responses": {
           "200": {
-            "$ref": "#/components/responses/LegacyMsg"
+            "$ref": "#/components/responses/InboundWrite"
           },
           "403": {
             "$ref": "#/components/responses/ForbiddenCSRF"
@@ -2701,6 +2723,7 @@
     },
     "/panel/api/server/status": {
       "get": {
+        "description": "The optional obj.xrayRestartPending boolean combines unapplied template changes and pending runtime restarts. It is a cached global indication, not a per-request result.",
         "operationId": "getServerStatus",
         "responses": {
           "200": {

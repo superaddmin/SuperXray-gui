@@ -26,7 +26,7 @@ func (j *CheckXrayRunningJob) Run() {
 		j.checkTime++
 		// only restart if it's down 2 times in a row
 		if j.checkTime > 1 {
-			err := j.xrayService.RestartXray(false)
+			err := j.xrayService.RecoverCrashedXray()
 			j.checkTime = 0
 			if err != nil {
 				logger.Error("Restart xray failed:", err)

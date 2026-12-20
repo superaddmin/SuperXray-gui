@@ -111,24 +111,29 @@ func (x *XrayAPI) AddInbound(inbound []byte) error {
 	}
 	client := *x.HandlerServiceClient
 
-	conf := new(conf.InboundDetourConfig)
-	err := json.Unmarshal(inbound, conf)
+	request, err := BuildAddInboundRequest(inbound)
 	if err != nil {
-		logger.Debug("Failed to unmarshal inbound:", err)
 		return err
 	}
-	config, err := conf.Build()
-	if err != nil {
-		logger.Debug("Failed to build inbound Detur:", err)
-		return err
-	}
-	inboundConfig := command.AddInboundRequest{Inbound: config}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_, err = client.AddInbound(ctx, &inboundConfig)
+	_, err = client.AddInbound(ctx, request)
 
 	return err
+}
+
+// BuildAddInboundRequest uses the panel's linked API types without contacting Xray.
+func BuildAddInboundRequest(inbound []byte) (*command.AddInboundRequest, error) {
+	var detour conf.InboundDetourConfig
+	if err := json.Unmarshal(inbound, &detour); err != nil {
+		return nil, err
+	}
+	config, err := detour.Build()
+	if err != nil {
+		return nil, err
+	}
+	return &command.AddInboundRequest{Inbound: config}, nil
 }
 
 // DelInbound removes an inbound configuration from the Xray core by tag.

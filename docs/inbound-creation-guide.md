@@ -1,6 +1,6 @@
 # 入站规则创建填写教程
 
-> 本指南面向面板管理员，2026-11-21 更新。项目版本为 `v3.8.1`，当前工作树默认分发 Xray `v26.11.9`，Go API 类型依赖使用 `v26.10.10` 基线。[上游同步决策与验证](upstream-sync-assessment-2026-11-21.md)
+> 本指南面向面板管理员，2026-11-21 更新。项目版本为 `v3.9.0`，当前工作树默认分发 Xray `v26.11.9`，Go API 类型依赖使用 `v26.10.10` 基线。[上游同步决策与验证](upstream-sync-assessment-2026-11-21.md)
 > 事实来源：`frontend/src/views/InboundsView.vue`、`frontend/src/schemas/protocolRegistry.ts`、`frontend/src/utils/inboundCompat.ts`、`frontend/src/utils/realitySettings.ts`、`web/controller/inbound.go`、`web/service/protocol_validation.go`、`database/repository.go`。
 
 打开运行时 `webBasePath + "panel/inbounds"`，点击 `New Inbound`（中文界面对应“添加入站”）。页面使用当前 Vue 表单，下文保留源码中的英文标签便于对照。编辑已有入站时 Protocol 禁用。
@@ -58,9 +58,20 @@ Short ID 按 Xray 要求填写合法十六进制，客户端 SNI、公钥和 Sho
 
 ### 3.2 WireGuard / Tun / 其他协议
 
-WireGuard 显示 MTU、noKernelTun、Server Private Key、Server Public Key；`Generate` 生成服务端密钥。Peer 存放于 Settings JSON 的 `peers`，已有入站可在客户端详情中添加、编辑 Peer。新建提交要求服务端密钥和至少一个 Peer。
+WireGuard 使用独立 UDP 端口，请确认云安全组与主机防火墙允许所需 UDP 流量。面板仍按监听地址和端口查重。使用 `Generate` 生成服务端密钥，保存时要求至少一位 Peer。服务端使用用户态网络栈，`noKernelTun` 保留给客户端配置。
 
-Peer 使用 Email、Enable、Sub ID、Private/Public Key、Allowed IPs（CIDR）、可选 Pre-shared Key 和 Keep Alive。订阅按 Peer 的 `subId` 匹配；无效 key/CIDR 会使生成失败或 Peer 被跳过。普通订阅生成 WireGuard 配置文本并遵循明文/Base64 设置，JSON 生成 Xray outbound，Clash 生成 Mihomo proxy。
+新建时接口地址默认为 `10.66.66.1/24`，请先确认与现有网络的地址规划兼容。每行填写一个地址，最多四项。前缀用于面板分配，核心使用接口主机地址。添加 Peer 时优先从 IPv4 地址池预填，从接口地址的下一个地址开始，跳过全部已占用网段、接口地址和保留地址。停用保留地址，删除后允许复用。无地址池或地址耗尽时需手工维护。旧入站缺省网段时不会自动写入。
+
+新建时如果把网段改成单个 IP 或清空接口地址，面板会清除首个 Peer 未经编辑的预填值。请在 Settings JSON 中填写 `peers[0].allowedIPs` 或重新设置可用网段。省略 `address` 时，核心隐含使用的 `10.0.0.1` 和 `fd59:7153:2388:b5fd::1` 不能作为 Peer 主机地址。
+
+首条 Allowed IPs 是客户端隧道地址，使用单主机 `/32` 或 `/128`。后续条目可填写附加路由。裸 IP 自动转为主机前缀。不同条目不能重叠。服务端与 Peer 的公私钥都要配对，支持标准 Base64、Base64URL 和 64 位十六进制，写入时统一为标准 Base64。PSK 可选，Keep Alive 取 0 至 65535 秒。
+
+- 客户端自行保管私钥时，选择仅公钥模式并粘贴客户端公钥，留空私钥与 Sub ID。此时面板不能生成完整分享链接。
+- Sub ID 不可为 `.` 或 `..`，不可包含空白、控制字符、斜杠、反斜杠、`?`、`#` 或 `%`。旧记录不会自动改名。若手动修改 ID，请同步更新客户端订阅地址。
+- Peer 备注可编辑或清空。Peer 使用公钥识别，面板不按同名普通客户端的邮箱显示在线状态或管理 IP 记录。
+- 需要面板生成订阅时，填写匹配的密钥对和 Sub ID。原生客户端请使用单独的 Peer 订阅，按面板设置解码 Base64 后确认只有一份配置。JSON 生成 Xray outbound，Clash 生成 Mihomo proxy。对每种客户端分别验证握手、DNS 和实际通信。
+
+对运行中的入站修改 Peer 可能中断该入站所有会话。停用最后一位 Peer 将关闭监听。轮换密钥、PSK 或地址后要更新受影响的客户端。保存前预检失败时原配置保留。保存后若提示同步未完成，检查核心状态及其他业务，后台恢复可能重启整个 Xray。管理员手动停机时需显式启动。见[同步响应说明](api.md#61-inbound-crud)。
 
 Tun 显示 Interface Name、MTU、Gateway CIDRs、DNS Addresses、User Level、Auto System Route CIDRs、Outbounds Interface。创建前确认目标系统、权限与核心支持 TUN；其他协议的未结构化字段在 Settings JSON 中编辑。
 

@@ -483,19 +483,21 @@ func TestRepositoriesReadAndWriteCurrentGORMModels(t *testing.T) {
 	}
 
 	tx = gdb.Begin()
-	invalidInboundTags, err := repos.Inbounds.ListInvalidInboundTags(tx, maintenanceNow)
+	invalidListeners, err := repos.Inbounds.ListInvalidInboundListeners(tx, maintenanceNow)
 	if err != nil {
-		t.Fatalf("Inbounds.ListInvalidInboundTags() failed: %v", err)
+		t.Fatalf("Inbounds.ListInvalidInboundListeners() failed: %v", err)
 	}
 	if err := tx.Rollback().Error; err != nil {
-		t.Fatalf("rollback ListInvalidInboundTags transaction failed: %v", err)
+		t.Fatalf("rollback ListInvalidInboundListeners transaction failed: %v", err)
 	}
-	invalidInboundTagSet := make(map[string]bool, len(invalidInboundTags))
-	for _, tag := range invalidInboundTags {
-		invalidInboundTagSet[tag] = true
+	foundListener := false
+	for _, listener := range invalidListeners {
+		if listener.Tag == depletedInbound.Tag && listener.Enable && listener.Protocol == depletedInbound.Protocol && listener.Settings == depletedInbound.Settings {
+			foundListener = true
+		}
 	}
-	if !invalidInboundTagSet[depletedInbound.Tag] {
-		t.Fatalf("Inbounds.ListInvalidInboundTags() returned %v, want %s", invalidInboundTags, depletedInbound.Tag)
+	if !foundListener {
+		t.Fatal("missing depleted inbound listener or projection fields")
 	}
 
 	tx = gdb.Begin()

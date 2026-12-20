@@ -3,6 +3,9 @@
     <ATag class="status-tag status-tag-runtime" :color="xrayStatusColor">
       {{ xrayStatusLabel }}
     </ATag>
+    <ATag v-if="serverStore.status?.xrayRestartPending" class="status-tag" color="warning">
+      {{ translate('status.xrayPending', appStore.locale) }}
+    </ATag>
     <ATag class="status-tag status-tag-phase">{{ phaseLabel }}</ATag>
     <ATag
       v-if="serverStore.panelUpdate?.updateAvailable"

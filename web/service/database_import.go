@@ -9,6 +9,8 @@ import (
 	"sync"
 
 	"github.com/superaddmin/SuperXray-gui/v2/database"
+	"github.com/superaddmin/SuperXray-gui/v2/database/model"
+	"github.com/superaddmin/SuperXray-gui/v2/logger"
 	"github.com/superaddmin/SuperXray-gui/v2/xray"
 	"gorm.io/gorm"
 )
@@ -46,6 +48,7 @@ func validateImportCandidate(candidate string) error {
 		return err
 	}
 	defer pool.Close()
+	auditImportedWireGuard(gdb, logger.Warningf)
 	repositories := database.NewRepositories(gdb)
 	previewInboundService := NewInboundService(repositories.Inbounds)
 	preview := &XrayService{
@@ -57,6 +60,24 @@ func validateImportCandidate(candidate string) error {
 		return err
 	}
 	return xray.ValidateConfig(configuration)
+}
+
+// Audit the staged copy only. Historical records remain subject to the
+// existing core preflight, without applying new write rules to an old backup.
+func auditImportedWireGuard(candidate *gorm.DB, warnf func(string, ...any)) {
+	var batch []model.Inbound
+	result := candidate.Select("id", "settings").Where("LOWER(protocol) = ?", model.WireGuard).
+		FindInBatches(&batch, 100, func(_ *gorm.DB, _ int) error {
+			for _, inbound := range batch {
+				if _, err := validateWireGuardSettings(inbound.Settings); err != nil {
+					warnf("wireguard import audit inbound_id=%d issue=%q", inbound.Id, err.Error())
+				}
+			}
+			return nil
+		})
+	if result.Error != nil {
+		warnf("wireguard import audit incomplete")
+	}
 }
 
 // Check the legacy minimum before AutoMigrate can create missing tables.

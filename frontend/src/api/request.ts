@@ -1,12 +1,18 @@
 import { message as antMessage } from 'ant-design-vue';
 import axios, { type AxiosRequestConfig } from 'axios';
 
+import { getStoredLocale, translate } from '@/i18n/messages';
 import type { ApiErrorDetails, FormRecord, FormValue, LegacyResponse } from '@/types/api';
 import { getRuntimeConfig } from '@/types/runtime';
 
 export interface ApiRequestOptions {
   notifyOnError?: boolean;
   redirectOnUnauthorized?: boolean;
+}
+
+interface WritePolicy {
+  timeout: number;
+  readBack: () => Promise<string>;
 }
 
 export class ApiError<T = unknown> extends Error {
@@ -73,6 +79,7 @@ export async function postForm<T>(
   endpoint: string,
   data: FormRecord = {},
   options?: ApiRequestOptions,
+  policy?: WritePolicy,
 ): Promise<T> {
   return requestLegacy<T>(
     {
@@ -84,6 +91,7 @@ export async function postForm<T>(
       },
     },
     options,
+    policy,
   );
 }
 
@@ -131,11 +139,16 @@ export async function downloadFile(endpoint: string, options?: ApiRequestOptions
 async function requestLegacy<T>(
   config: AxiosRequestConfig,
   options?: ApiRequestOptions,
+  policy?: WritePolicy,
 ): Promise<T> {
   const mergedOptions = { ...defaultOptions, ...options };
+  if (policy) config.timeout = policy.timeout;
   try {
     const response = await apiClient.request<LegacyResponse<T>>(config);
     const result = unwrapLegacyResponse(response.data, normalizeEndpoint(config.url || ''));
+    if (response.headers['x-xray-sync'] === 'pending') {
+      void antMessage.warning(translate('status.inboundSyncPending', getStoredLocale()), 8);
+    }
     const token = response.headers['x-csrf-token'];
     if (typeof token === 'string' && token) {
       runtimeConfig.csrfToken = token;
@@ -143,6 +156,14 @@ async function requestLegacy<T>(
     return result;
   } catch (error) {
     const apiError = toApiError(error, config.url || '');
+    if (
+      policy &&
+      axios.isAxiosError(error) &&
+      (['ECONNABORTED', 'ETIMEDOUT', 'ERR_NETWORK'].includes(error.code ?? '') ||
+        [408, 502, 504].includes(apiError.status ?? 0))
+    ) {
+      apiError.message = await policy.readBack();
+    }
     handleApiError(apiError, mergedOptions);
     throw apiError;
   }

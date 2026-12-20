@@ -392,6 +392,26 @@ func (s *XrayService) RestartXray(isForce bool) error {
 	return s.restartXray(isForce)
 }
 
+// RecoverCrashedXray rechecks health after any in-flight manual start or stop.
+func (s *XrayService) RecoverCrashedXray() error {
+	runtimeMaintenanceMu.Lock()
+	defer runtimeMaintenanceMu.Unlock()
+	if !s.DidXrayCrash() {
+		return nil
+	}
+	return s.restartXray(false)
+}
+
+// RestartXrayIfNeeded checks the request under the same lock as manual starts.
+func (s *XrayService) RestartXrayIfNeeded() error {
+	runtimeMaintenanceMu.Lock()
+	defer runtimeMaintenanceMu.Unlock()
+	if isManuallyStopped.Load() || !isNeedXrayRestart.Load() {
+		return nil
+	}
+	return s.restartXray(false)
+}
+
 func (s *XrayService) restartXray(isForce bool) (err error) {
 	lock.Lock()
 	defer lock.Unlock()
@@ -404,6 +424,9 @@ func (s *XrayService) restartXray(isForce bool) (err error) {
 		isNeedXrayRestart.Store(true)
 		return nil
 	}
+	// Consume only requests preceding this snapshot. Failure requeues above;
+	// requests arriving while the process starts must survive success.
+	isNeedXrayRestart.Swap(false)
 	// An explicit start supersedes a previous manual stop even when preflight
 	// fails. The monitor can now report the failure and retry the request.
 	isManuallyStopped.Store(false)

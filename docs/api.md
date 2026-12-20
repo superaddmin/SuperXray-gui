@@ -1,7 +1,7 @@
 # API 接口说明
 
 > **目标读者**：集成开发者 / 前端维护者
-> **适用版本**：`v3.8.1`
+> **适用版本**：`v3.9.0`
 > **源码核对日期**：2026-12-10。部署配置和外部服务须按节点验收。
 > **事实来源**：`web/controller/*`、`web/ui.go`、`web/middleware/security.go`、`web/websocket/*`、`sub/*`、`frontend/src/api/*`
 > **相关文档**：[系统架构设计](architecture.md) | [核心模块解析](modules.md) | [部署指南](deployment.md) | [Panel OpenAPI](openapi/panel-api.yaml) | [Versioned API OpenAPI](openapi/api-v1.yaml)
@@ -37,7 +37,7 @@ window.__SUPERXRAY_UI_CONFIG__ = {
   uiBasePath: "/panel/",
   csrfToken: "<session csrf token>",
   cspNonce: "<request nonce>",
-  version: "3.8.1.<asset-hash>"
+  version: "3.9.0.<asset-hash>"
 }
 ```
 
@@ -446,6 +446,12 @@ HTTP 状态码为 `403`。
 
 ### 6.1 Inbound CRUD
 
+成功的 `add`、`update/:id`、`del/:id` 和单条 `import` 在原 JSON 响应之外返回 `X-Xray-Sync`。值为 `synced` 表示本次操作无需安排重启，含禁用入站、所有 Peer 已停用等无监听情况。值为 `pending` 表示已保存并请求重启，须检查 Xray 及原有业务。旧服务可能缺少此头。上述状态均无法证明客户端已经握手。
+
+面板为上述四种写请求预留 60 秒。超时、连接中断或网关丢失响应时，面板只回读列表与全局重启状态，不会自动重试。入站版本变化也可能来自其他编辑者。请刷新并核对实际配置后再决定是否提交。手动停止期间保留重启请求，手动启动成功后只消费启动前已有的请求。
+
+WireGuard 使用 `settings.peers`，不接受非空 `clients`。整段写入会校验密钥、主机前缀和地址重叠，规范化后写入。即使入站停用，`mtu` 也必须是非负的 32 位有符号整数，`noKernelTun` 必须是布尔值，两项均可省略。非空 `subId` 须为单个 URL 路径段。请传入读取时的 `revision`，收到 HTTP 409 后重新读取并合并修改。仅开关入站的 `enableOnly` 不重写历史配置，启用有效监听前仍执行预检。详见[创建指南](inbound-creation-guide.md#32-wireguard--tun--其他协议)。
+
 | 方法 | 路径 | 请求 | 响应 |
 |---|---|---|---|
 | `GET` | `/list` | 无 | 当前用户所有 Inbound |
@@ -549,7 +555,7 @@ Inbound 活跃写模型仍是 `database/model.Inbound`：
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| `GET` | `/status` | 返回缓存的服务器状态；后台每 2 秒刷新 |
+| `GET` | `/status` | 每 2 秒刷新缓存。可选布尔字段 `obj.xrayRestartPending` 表示模板待应用或存在待处理重启请求。后台可消费该标志，请以响应头判断单次操作结果 |
 | `GET` | `/cpuHistory/:bucket` | 返回 CPU 历史聚合，允许 `2/30/60/120/180/300` |
 | `GET` | `/getXrayVersion` | 返回可安装 Xray 版本列表，控制器缓存 60 秒 |
 | `GET` | `/checkUpdate` | 对比当前面板版本与 GitHub 最新稳定 Release；控制器缓存 10 分钟，只返回提示信息，不自动安装 |

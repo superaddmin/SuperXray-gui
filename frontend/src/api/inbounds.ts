@@ -1,6 +1,8 @@
 import { legacyEndpoints } from './endpoints';
 import { getJson, postForm, type ApiRequestOptions } from './request';
+import { getServerStatus } from './server';
 
+import { getStoredLocale, translate } from '@/i18n/messages';
 import type { Inbound, InboundClientForm, InboundForm } from '@/types/inbound';
 
 export interface CopyInboundClientsForm {
@@ -18,8 +20,59 @@ export function listInbounds(options?: ApiRequestOptions): Promise<Inbound[]> {
   return getJson<Inbound[]>(legacyEndpoints.inbounds.list, options);
 }
 
+// Preflight, serialized writes and two runtime RPCs can exceed the normal
+// request budget. A lost response never authorizes replaying the mutation.
+function inboundWrite(target: Partial<Inbound>) {
+  return {
+    timeout: 60_000,
+    async readBack() {
+      const quiet = { notifyOnError: false };
+      const [list, status] = await Promise.allSettled([
+        listInbounds(quiet),
+        getServerStatus(quiet),
+      ]);
+      const rows = list.status === 'fulfilled' && Array.isArray(list.value) ? list.value : null;
+      const found = rows?.find((item) =>
+        target.id
+          ? item.id === target.id
+          : item.port === target.port &&
+            item.protocol.toLowerCase() === target.protocol?.toLowerCase() &&
+            (item.listen ?? '') === (target.listen ?? ''),
+      );
+      const locale = getStoredLocale();
+      const revision =
+        !rows || (!target.id && !target.port)
+          ? 'status.revisionUnknown'
+          : !found
+            ? 'status.inboundAbsent'
+            : !target.revision || !found.revision
+              ? 'status.inboundFound'
+              : target.revision === found.revision
+                ? 'status.revisionUnchanged'
+                : 'status.revisionChanged';
+      const pending = status.status === 'fulfilled' ? status.value?.xrayRestartPending : undefined;
+      const runtime =
+        pending === undefined
+          ? 'status.pendingUnknown'
+          : pending
+            ? 'status.xrayPending'
+            : 'status.noRestartPending';
+      return [
+        translate('status.writeUnknown', locale),
+        translate(revision, locale),
+        translate(runtime, locale),
+      ].join(' ');
+    },
+  };
+}
+
 export function addInbound(data: InboundForm, options?: ApiRequestOptions): Promise<Inbound> {
-  return postForm<Inbound>(legacyEndpoints.inbounds.add, inboundToForm(data), options);
+  return postForm<Inbound>(
+    legacyEndpoints.inbounds.add,
+    inboundToForm(data),
+    options,
+    inboundWrite({ ...data, id: undefined }),
+  );
 }
 
 export function updateInbound(
@@ -27,7 +80,12 @@ export function updateInbound(
   data: InboundForm,
   options?: ApiRequestOptions,
 ): Promise<Inbound> {
-  return postForm<Inbound>(legacyEndpoints.inbounds.update(id), inboundToForm(data), options);
+  return postForm<Inbound>(
+    legacyEndpoints.inbounds.update(id),
+    inboundToForm(data),
+    options,
+    inboundWrite({ id, revision: data.revision }),
+  );
 }
 
 export function setInboundEnabled(
@@ -39,15 +97,22 @@ export function setInboundEnabled(
     legacyEndpoints.inbounds.update(inbound.id),
     { enableOnly: true, enable, revision: inbound.revision },
     options,
+    inboundWrite(inbound),
   );
 }
 
 export function deleteInbound(id: number, options?: ApiRequestOptions): Promise<number> {
-  return postForm<number>(legacyEndpoints.inbounds.delete(id), {}, options);
+  return postForm<number>(legacyEndpoints.inbounds.delete(id), {}, options, inboundWrite({ id }));
 }
 
 export function importInbound(data: string, options?: ApiRequestOptions): Promise<Inbound> {
-  return postForm<Inbound>(legacyEndpoints.inbounds.import, { data }, options);
+  const { port, listen, protocol } = JSON.parse(data) as Partial<Inbound>;
+  return postForm<Inbound>(
+    legacyEndpoints.inbounds.import,
+    { data },
+    options,
+    inboundWrite({ port, listen, protocol }),
+  );
 }
 
 export function addInboundClient(

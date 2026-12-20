@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { confirmPeerUpdate, unusedLoopbackUdpPort, wireguardKeyPair } from "./wireguard";
 
 const requiredEnv = [
   "SUPERXRAY_E2E_BASE_URL",
@@ -16,14 +17,6 @@ test.skip(
   `Missing or placeholder E2E env: ${missingEnv.join(", ")}`,
 );
 
-const wireguardTestServerPrivate =
-  "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=";
-const wireguardTestServerPublic =
-  "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo1Njc4OTA=";
-const wireguardPeerOnePrivate = "YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXoxMjM0NTY=";
-const wireguardPeerOnePublic = "emFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6MTIzNDU=";
-const wireguardPeerTwoPrivate = "MTIzNDU2Nzg5MGFiY2RlZmdoaWprbG1ub3BxcnN0dXY=";
-const wireguardPeerTwoPublic = "NTQzMjEwemFiY2RlZmdoaWprbG1ub3BxcnN0dXYxMjM=";
 const csrfTokens = new WeakMap<Page, string>();
 
 type APIInboundSnapshot = {
@@ -189,14 +182,15 @@ function vlessSettings(email: string, id: string) {
 }
 
 function wireguardSettings(firstEmail: string, secondEmail: string) {
+  const server = wireguardKeyPair();
   return {
     mtu: 1420,
-    secretKey: wireguardTestServerPrivate,
-    pubKey: wireguardTestServerPublic,
+    secretKey: server.privateKey,
+    pubKey: server.publicKey,
+    address: ["10.0.0.1/24"],
     peers: [
       {
-        privateKey: wireguardPeerOnePrivate,
-        publicKey: wireguardPeerOnePublic,
+        ...wireguardKeyPair(),
         allowedIPs: ["10.0.0.2/32"],
         keepAlive: 0,
         email: firstEmail,
@@ -204,13 +198,11 @@ function wireguardSettings(firstEmail: string, secondEmail: string) {
         subId: "toggle-peer-one",
       },
       {
-        privateKey: wireguardPeerTwoPrivate,
-        publicKey: wireguardPeerTwoPublic,
+        publicKey: wireguardKeyPair().publicKey,
         allowedIPs: ["10.0.0.3/32"],
         keepAlive: 0,
         email: secondEmail,
         enable: true,
-        subId: "toggle-peer-two",
       },
     ],
     noKernelTun: false,
@@ -223,7 +215,8 @@ async function addInbound(
     remark: string;
     port: number;
     protocol: string;
-    settings: Record<string, unknown>;
+    enable?: boolean;
+    settings: Record<string, unknown> | string;
   },
 ): Promise<number> {
   const body = await postForm(page, "panel/api/inbounds/add", {
@@ -231,14 +224,14 @@ async function addInbound(
     down: 0,
     total: 0,
     remark: input.remark,
-    enable: false,
+    enable: input.enable ?? false,
     expiryTime: 0,
     trafficReset: "never",
     lastTrafficResetTime: 0,
     listen: "127.0.0.1",
     port: input.port,
     protocol: input.protocol,
-    settings: JSON.stringify(input.settings),
+    settings: typeof input.settings === "string" ? input.settings : JSON.stringify(input.settings),
     streamSettings: JSON.stringify(
       input.protocol === "vless"
         ? {
@@ -369,7 +362,7 @@ test.describe("Clients overview client lifecycle controls", () => {
     }
   });
 
-  test("toggles one WireGuard peer while preserving the other peer", async ({
+  test("toggles WireGuard peers and restores the first active peer without a restart", async ({
     page,
   }) => {
     await login(page);
@@ -378,28 +371,65 @@ test.describe("Clients overview client lifecycle controls", () => {
     const secondEmail = `e2e-toggle-peer-two-${stamp}@example.invalid`;
     const remark = `e2e-toggle-wireguard-${stamp}`;
     let inboundId: number | undefined;
+    const ordinaryRemark = `e2e-ordinary-${stamp}`;
+    const ordinaryId = await addInbound(page, {
+      remark: ordinaryRemark,
+      port: await unusedLoopbackUdpPort(),
+      protocol: "vless",
+      settings: vlessSettings(firstEmail, crypto.randomUUID()),
+    });
+    const history = ["192.0.2.8"];
+    await page.route("**/panel/api/inbounds/clientIps/**", (route) =>
+      route.fulfill({ json: { success: true, obj: history } }),
+    );
+    await page.route("**/panel/api/inbounds/clearClientIps/**", (route) => {
+      history.length = 0;
+      return route.fulfill({ json: { success: true, obj: null } });
+    });
 
     try {
       inboundId = await addInbound(page, {
         remark,
-        port: 46_000 + Math.floor(Math.random() * 1_000),
+        port: await unusedLoopbackUdpPort(),
         protocol: "wireguard",
-        settings: wireguardSettings(firstEmail, secondEmail),
+        enable: true,
+        settings: JSON.stringify(wireguardSettings(firstEmail, secondEmail))
+          .replace('"mtu":1420', '"mtu":1420,"vendor":9007199254740993'),
       });
 
+      await page.route("**/panel/api/inbounds/onlines", (route) =>
+        route.fulfill({ json: { success: true, obj: [firstEmail] } }),
+      );
+      await page.goto(appUrl("panel/inbounds"));
+      await page.locator(".ant-table-row").filter({ hasText: remark })
+        .getByRole("button", { name: "Details" }).click();
+      const drawer = page.locator(".inbound-detail-drawer");
+      await expect(drawer.locator(".detail-clients-table")).toBeVisible();
+      await expect(drawer.getByRole("button", { name: "Clear IPs" })).toHaveCount(0);
+      await expect(drawer.getByRole("button", { name: "View IPs" })).toHaveCount(0);
+      const share = (email: string) => drawer.locator(".detail-clients-table tr")
+        .filter({ hasText: email }).getByRole("button", { name: /Share$/ });
+      await expect(share(firstEmail)).toBeEnabled();
+      await expect(share(secondEmail)).toBeDisabled();
       await openClients(page);
-      const firstRow = findClientRow(page, firstEmail);
+      const sameEmail = page.locator(".client-table .ant-table-row").filter({ hasText: firstEmail });
+      const firstRow = sameEmail.filter({ hasText: "wireguard" });
       const secondRow = findClientRow(page, secondEmail);
       await expect(firstRow).toBeVisible({ timeout: 15_000 });
       await expect(secondRow).toBeVisible({ timeout: 15_000 });
+      await expect(firstRow.locator(".client-online")).toHaveText("No statistics");
+      await expect(sameEmail.filter({ hasText: "vless" }).locator(".client-online")).toHaveText("Online");
 
-      const updateResponse = page.waitForResponse(
-        (response) =>
-          response.url().includes(`/panel/api/inbounds/update/${inboundId}`) &&
-          response.request().method() === "POST",
-      );
+      const cancel = page.locator(".ant-modal-confirm");
       await firstRow.getByRole("button", { name: /^Stop client / }).click();
-      await expectJsonSuccess(await updateResponse);
+      await cancel.getByRole("button", { name: "Cancel" }).click();
+      await expect(cancel).toBeHidden();
+      const unchanged = parseSettings(await getInbound(page, inboundId)).peers as Array<
+        Record<string, unknown>
+      >;
+      expect(unchanged.find((peer) => peer.email === firstEmail)?.enable).toBe(true);
+      await firstRow.getByRole("button", { name: /^Stop client / }).click();
+      await confirmPeerUpdate(page, inboundId);
       await expect(
         firstRow.getByRole("button", { name: /^Start client / }),
       ).toBeVisible();
@@ -419,17 +449,121 @@ test.describe("Clients overview client lifecycle controls", () => {
         true,
       );
 
-      const restartResponse = page.waitForResponse(
-        (response) =>
-          response.url().includes(`/panel/api/inbounds/update/${inboundId}`) &&
-          response.request().method() === "POST",
-      );
+      await secondRow.getByRole("button", { name: /^Stop client / }).click();
+      await confirmPeerUpdate(page, inboundId);
+      await expect(secondRow.getByRole("button", { name: /^Start client / })).toBeVisible();
       await firstRow.getByRole("button", { name: /^Start client / }).click();
-      await expectJsonSuccess(await restartResponse);
+      await confirmPeerUpdate(page, inboundId);
+      await expect(firstRow.getByRole("button", { name: /^Stop client / })).toBeVisible();
+      const restored = parseSettings(await getInbound(page, inboundId)).peers as Array<
+        Record<string, unknown>
+      >;
+      expect(restored.find((peer) => peer.email === firstEmail)?.enable).toBe(true);
+      const externalPeer = restored.find((peer) => peer.email === secondEmail);
+      expect(externalPeer?.enable).toBe(false);
+      expect(externalPeer?.privateKey).toBeUndefined();
+      expect(externalPeer?.subId).toBeUndefined();
+      expect((await getInbound(page, inboundId)).settings).toMatch(/"vendor":\s*9007199254740993/);
+
+      // A gateway can lose the response after the transaction has committed.
+      let writes = 0;
+      await page.route(`**/panel/api/inbounds/update/${inboundId}`, async (route) => {
+        writes++;
+        const applied = await route.fetch();
+        expect((await applied.json()).success).toBe(true);
+        await route.fulfill({ status: 504, body: "" });
+      });
+      await firstRow.getByRole("button", { name: /^Stop client / }).click();
+      await page.locator(".ant-modal-confirm:visible").getByRole("button", { name: "Confirm" }).click();
+      await expect(page.getByText(/revision changed.*Xray/i)).toBeVisible();
+      expect(writes).toBe(1);
+      await page.goto(appUrl("panel/inbounds"));
+      await page.locator(".ant-table-row").filter({ hasText: ordinaryRemark })
+        .getByRole("button", { name: "Details" }).click();
+      await drawer.getByRole("button", { name: /View IPs$/ }).click();
+      await expect(page.getByLabel("Client IP records", { exact: true })).toHaveValue("192.0.2.8");
+      expect(history).toEqual(["192.0.2.8"]);
     } finally {
+      await postForm(page, `panel/api/inbounds/del/${ordinaryId}`, {});
       if (inboundId) {
         await postForm(page, `panel/api/inbounds/del/${inboundId}`, {});
       }
+    }
+  });
+
+  test("WireGuard import checks a committed record after a gateway timeout", async ({ page }) => {
+    await login(page);
+    await page.goto(appUrl("panel/inbounds"));
+    const stamp = Date.now();
+    let id: number | undefined;
+    let writes = 0;
+    await page.route("**/panel/api/inbounds/import", async (route) => {
+      writes++;
+      const result = await route.fetch();
+      id = (await result.json()).obj?.id;
+      await route.fulfill({ status: 504, body: "" });
+    });
+    try {
+      await page.getByRole("button", { name: "More actions" }).click();
+      await page.getByRole("menuitem", { name: "Import JSON" }).click();
+      const dialog = page.getByRole("dialog", { name: "Import Inbound JSON" });
+      await dialog.getByLabel("Inbound import JSON").fill(JSON.stringify({
+        remark: `e2e-import-${stamp}`,
+        protocol: "WireGuard",
+        port: await unusedLoopbackUdpPort(),
+        enable: false,
+        settings: JSON.stringify(wireguardSettings("test-one", "test-two")),
+        streamSettings: "{}",
+        sniffing: "{}",
+      }));
+      await dialog.getByRole("button", { name: "OK" }).click();
+      await expect(dialog.getByText(/Matching inbound found.*Xray/)).toBeVisible();
+      expect(writes).toBe(1);
+      expect(id).toBeGreaterThan(0);
+    } finally {
+      if (id) await postForm(page, `panel/api/inbounds/del/${id}`, {});
+    }
+  });
+
+  test("WireGuard pending save survives manual stop and one recovery", async ({ page }) => {
+    test.skip(process.env.SUPERXRAY_E2E_RESTART !== "1", "Requires a disposable isolated panel");
+    await login(page);
+    const stamp = Date.now();
+    const email = `recovery-${stamp}@example.invalid`;
+    const status = async () => {
+      const response = await page.request.get(appUrl("panel/api/server/status"), {
+        headers: requestHeaders(page),
+      });
+      return (await response.json()).obj;
+    };
+    await expect.poll(async () => (await status())?.xray.state).toBe("running");
+    const id = await addInbound(page, {
+      remark: `e2e-recovery-${stamp}`,
+      port: await unusedLoopbackUdpPort(),
+      protocol: "wireguard",
+      enable: true,
+      settings: wireguardSettings(email, `second-${stamp}@example.invalid`),
+    });
+    let stopped = false;
+    try {
+      await postForm(page, "panel/api/server/stopXrayService", {});
+      stopped = true;
+      await openClients(page);
+      await findClientRow(page, email).getByRole("button", { name: /^Stop client / }).click();
+      await confirmPeerUpdate(page, id, "Confirm", "pending");
+      await expect(page.getByText(/Inbound saved. Runtime sync is pending/)).toBeVisible();
+      const peers = parseSettings(await getInbound(page, id)).peers as Array<Record<string, unknown>>;
+      expect(peers.find((peer) => peer.email === email)?.enable).toBe(false);
+      await expect.poll(async () => (await status())?.xrayRestartPending).toBe(true);
+      await postForm(page, "panel/api/server/restartXrayService", {});
+      stopped = false;
+      await expect.poll(async () => {
+        const state = await status();
+        return [state?.xray.state, state?.xrayRestartPending];
+      }).toEqual(["running", false]);
+    } finally {
+      if (stopped) await postForm(page, "panel/api/server/restartXrayService", {});
+      await postForm(page, `panel/api/inbounds/del/${id}`, {});
     }
   });
 });

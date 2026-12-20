@@ -609,8 +609,8 @@ func TestInboundServiceTrafficMaintenanceUsesRepositoryBoundary(t *testing.T) {
 	if count != 1 {
 		t.Fatalf("disableInvalidInbounds() count = %d, want 1", count)
 	}
-	if repo.listInvalidInboundTagsCalls != 0 {
-		t.Fatalf("disableInvalidInbounds() ListInvalidInboundTags call count = %d, want 0 without process", repo.listInvalidInboundTagsCalls)
+	if repo.listInvalidInboundListenersCalls != 0 {
+		t.Fatalf("disableInvalidInbounds() ListInvalidInboundListeners call count = %d, want 0 without process", repo.listInvalidInboundListenersCalls)
 	}
 	if repo.disableInvalidInboundsCalls != 1 {
 		t.Fatalf("disableInvalidInbounds() DisableInvalidInbounds call count = %d, want 1", repo.disableInvalidInboundsCalls)
@@ -740,7 +740,7 @@ type fakeInboundRepository struct {
 	listInboundsByIDsCalls                  [][]int
 	listClientTrafficEnableByInboundIDCalls []int
 	listRenewableClientTrafficsCalls        int
-	listInvalidInboundTagsCalls             int
+	listInvalidInboundListenersCalls        int
 	disableInvalidInboundsCalls             int
 	listInvalidClientTrafficTargetsCalls    int
 	disableInvalidClientTrafficsCalls       int
@@ -937,15 +937,15 @@ func (r *fakeInboundRepository) ListRenewableClientTraffics(_ *gorm.DB, now int6
 	return traffics, nil
 }
 
-func (r *fakeInboundRepository) ListInvalidInboundTags(_ *gorm.DB, now int64) ([]string, error) {
-	r.listInvalidInboundTagsCalls++
-	tags := make([]string, 0)
+func (r *fakeInboundRepository) ListInvalidInboundListeners(_ *gorm.DB, now int64) ([]model.Inbound, error) {
+	r.listInvalidInboundListenersCalls++
+	var listeners []model.Inbound
 	for _, inbound := range r.inbounds {
 		if inbound.Enable && ((inbound.Total > 0 && inbound.Up+inbound.Down >= inbound.Total) || (inbound.ExpiryTime > 0 && inbound.ExpiryTime <= now)) {
-			tags = append(tags, inbound.Tag)
+			listeners = append(listeners, *inbound)
 		}
 	}
-	return tags, nil
+	return listeners, nil
 }
 
 func (r *fakeInboundRepository) DisableInvalidInbounds(_ *gorm.DB, now int64) (int64, error) {
